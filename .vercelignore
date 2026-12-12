@@ -1,0 +1,15 @@
+.env
+.env.*
+data/
+faces/
+server/
+server.ts
+hardware/
+start-windows.bat
+start-linux.sh
+.aistudio/
+*.log
+*.pem
+*.key
+*.cer
+*.crt

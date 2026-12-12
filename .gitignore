@@ -1,0 +1,19 @@
+node_modules/
+build/
+dist/
+coverage/
+.vercel/
+.DS_Store
+*.log
+
+# Never commit environment secrets or local certs/vault/photos to GitHub
+.env
+.env.*
+!.env.example
+data/
+faces/
+*.pem
+*.key
+*.cer
+*.crt
+.aistudio/

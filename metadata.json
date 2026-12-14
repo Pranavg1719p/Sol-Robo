@@ -1,6 +1,0 @@
-{
-  "name": "SOL — Animated AI Companion",
-  "description": "Futuristic animated AI companion designed for iPhone landscape with interactive voice, camera vision, task management, and Gemini AI.",
-  "requestFramePermissions": ["camera", "microphone"],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

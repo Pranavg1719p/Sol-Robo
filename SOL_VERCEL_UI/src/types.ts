@@ -17,10 +17,11 @@ export type VoiceSection =
   | 'fun'
   | 'meditation'
   | 'vision'
+  | 'chill'
   | 'assistant'
   | 'normal';
 
-export type ChestMode = 'dashboard' | 'normal' | 'study' | 'meditation' | 'fun' | 'vision';
+export type ChestMode = 'dashboard' | 'normal' | 'study' | 'chill' | 'meditation' | 'fun' | 'vision';
 export type FunSubMode = 'menu' | 'dance' | 'tictactoe' | 'rps' | 'piano';
 export type GameSubMode = 'menu' | 'object_detection' | 'control_me';
 export type MeditationEnv = 'mountain' | 'forest' | 'beach';
@@ -109,6 +110,8 @@ export interface SolAction {
     | 'STOP_NORMAL_MODE'
     | 'START_MEDITATION_MODE'
     | 'STOP_MEDITATION_MODE'
+    | 'START_CHILL_MODE'
+    | 'STOP_CHILL_MODE'
     | 'GO_DASHBOARD'
     | 'MUTE_ALL'
     | 'UNMUTE_ALL'

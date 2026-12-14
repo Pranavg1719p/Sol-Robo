@@ -22,6 +22,8 @@ import {
   Flame,
   Cpu,
   Mic,
+  Camera,
+  Coffee,
 } from 'lucide-react';
 import { SolStatusVisual, SolVisualGesture } from './SolStatusVisual';
 import { StudySentinel, formatProductiveTime } from './StudySentinel';
@@ -47,7 +49,7 @@ import {
 } from '../utils/speech';
 import { parseQuickVoiceCommand } from '../utils/commandParser';
 import { streamSolChat } from '../utils/streamChat';
-import { acquireCameraStream, attachStreamToVideo, releaseCameraStream } from '../utils/cameraManager';
+import { prewarmCameraFromClick } from '../utils/cameraManager';
 
 interface DashboardProps {
   tasks: TaskItem[];
@@ -70,27 +72,11 @@ interface DashboardProps {
   onUpdateReminder: (reminder: string) => void;
   onUpdateUpcoming: (upcoming: UpcomingTask) => void;
   onOpenAssistant: () => void;
+  onOpenCamera?: () => void;
+  onOpenChillMode?: () => void;
   onOpenBackendConnect?: () => void;
   backendUrl?: string;
   lastActionMessage?: string | null;
-}
-
-function buildGreetingForPerson(rawName: string): string {
-  const clean = rawName.replace(/[_-]+/g, ' ').trim();
-  const lower = clean.toLowerCase();
-  if (!clean || lower === 'owner' || lower === 'user' || lower === 'unknown') {
-    return 'Arre kaise ho Pranav!';
-  }
-  if (lower.includes('prasad')) {
-    return 'Namaste Prasad Sir, kaise ho aap!';
-  }
-  if (lower.includes('pranav')) {
-    return 'Arre kaise ho Pranav!';
-  }
-  if (lower.includes('sir') || lower.includes('mam') || lower.includes('maam')) {
-    return `Namaste ${clean}, kaise ho aap!`;
-  }
-  return `Kaise ho ${clean}!`;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -114,6 +100,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onUpdateReminder,
   onUpdateUpcoming,
   onOpenAssistant,
+  onOpenCamera,
+  onOpenChillMode,
   onOpenBackendConnect,
   backendUrl,
   lastActionMessage,
@@ -177,7 +165,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const homeHistoryRef = useRef<Array<{ role: 'user' | 'assistant'; text: string }>>([]);
   const homeAbortRef = useRef<AbortController | null>(null);
   const speechBubbleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const greetedPeopleRef = useRef<Map<string, number>>(new Map());
 
   const showHomeBubble = (text: string, durationMs = 4200) => {
     if (speechBubbleTimerRef.current) clearTimeout(speechBubbleTimerRef.current);
@@ -188,117 +175,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
       }, durationMs);
     }
   };
-
-  // Continuous Background Face Recognition Greeting while idle on Dashboard
-  const isIdleOnDashboard = !isModalOpen && !isStudyModeActive && !isNormalModeActive;
-  useEffect(() => {
-    if (!isIdleOnDashboard) return;
-    if (typeof window !== 'undefined' && (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)) {
-      return;
-    }
-
-    let cancelled = false;
-    let scanBusy = false;
-    let permissionBlockedUntil = 0;
-
-    const runQuickFaceCheck = async () => {
-      if (cancelled || scanBusy || latestPropsRef.current.isModalOpen) return;
-      if (Date.now() < permissionBlockedUntil) return;
-      scanBusy = true;
-      let stream: MediaStream | null = null;
-      const video = document.createElement('video');
-      video.playsInline = true;
-      video.muted = true;
-
-      try {
-        stream = await acquireCameraStream({
-          facingMode: 'user',
-          width: 320,
-          height: 240,
-          priority: 'background',
-        });
-        if (cancelled || latestPropsRef.current.isModalOpen) {
-          releaseCameraStream(stream);
-          stream = null;
-          return;
-        }
-
-        attachStreamToVideo(video, stream);
-        await new Promise((r) => setTimeout(r, 380));
-        if (cancelled || latestPropsRef.current.isModalOpen || video.videoWidth === 0) return;
-
-        const canvas = document.createElement('canvas');
-        canvas.width = 320;
-        canvas.height = 240;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(video, 0, 0, 320, 240);
-        const imageBase64 = canvas.toDataURL('image/jpeg', 0.65);
-
-        // Immediately release hardware camera so other modes stay conflict-free
-        releaseCameraStream(stream);
-        stream = null;
-
-        const resp = await fetch('/api/sentinel/silent-identify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ imageBase64 }),
-        });
-        if (!resp.ok || cancelled) return;
-
-        const data = await resp.json();
-        if (data?.recognized && data?.matchedName) {
-          const personKey = String(data.matchedName).trim().toLowerCase();
-          const now = Date.now();
-          const lastGreetedAt = greetedPeopleRef.current.get(personKey) || 0;
-
-          if (now - lastGreetedAt > 90_000) {
-            greetedPeopleRef.current.set(personKey, now);
-            const greeting = buildGreetingForPerson(String(data.matchedName));
-            setCenterEyeMood('happy');
-            setCenterGesture('wave');
-            showHomeBubble(greeting, 4200);
-
-            speechRecognizer.pause();
-            voiceController.speak(
-              greeting,
-              () => {
-                setCenterGesture('idle');
-                if (!latestPropsRef.current.isModalOpen) {
-                  speechRecognizer.resume();
-                }
-              },
-              { section: 'dashboard', style: 'soft' }
-            );
-          }
-        }
-      } catch (err: any) {
-        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
-          permissionBlockedUntil = Date.now() + 60_000;
-        }
-      } finally {
-        if (stream) {
-          releaseCameraStream(stream);
-        }
-        video.srcObject = null;
-        scanBusy = false;
-      }
-    };
-
-    const initialTimer = setTimeout(() => {
-      void runQuickFaceCheck();
-    }, 1800);
-
-    const interval = setInterval(() => {
-      void runQuickFaceCheck();
-    }, 4500);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(initialTimer);
-      clearInterval(interval);
-    };
-  }, [isIdleOnDashboard]);
 
   // Dashboard Always-Listening Hands-Free Voice Loop (executes silently on routine actions; speaks only when needed)
   useEffect(() => {
@@ -426,6 +302,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 local.action?.type === 'START_RPS_GAME' ||
                 local.action?.type === 'START_PIANO_MODE' ||
                 local.action?.type === 'START_MEDITATION_MODE' ||
+                local.action?.type === 'START_CHILL_MODE' ||
                 local.action?.type === 'OPEN_CAMERA';
               if (!latestPropsRef.current.isModalOpen && !openedModal) {
                 speechRecognizer.resume();
@@ -479,6 +356,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             action.type === 'START_RPS_GAME' ||
             action.type === 'START_PIANO_MODE' ||
             action.type === 'START_MEDITATION_MODE' ||
+            action.type === 'START_CHILL_MODE' ||
             action.type === 'OPEN_CAMERA' ||
             action.type === 'OPEN_ASSISTANT';
           dispatchAction?.(action, text);
@@ -531,13 +409,37 @@ export const Dashboard: React.FC<DashboardProps> = ({
       }
     });
 
-    speechRecognizer.start(true);
-    const armOnTap = () => {
-      voiceController.unlock();
-      if (!latestPropsRef.current.isModalOpen) speechRecognizer.start(true);
+    // Only auto-start always-listening SpeechRecognition if microphone permission was already granted;
+    // otherwise arm on non-camera user taps so camera permission popups are never hijacked by mic prompts.
+    const tryAutoStartVoice = async () => {
+      try {
+        const perms = navigator.permissions;
+        if (perms?.query) {
+          const st = await perms.query({ name: 'microphone' as PermissionName });
+          if (st.state === 'granted' && !latestPropsRef.current.isModalOpen) {
+            speechRecognizer.start(true);
+          }
+        }
+      } catch {
+        // Wait for user tap
+      }
     };
-    window.addEventListener('pointerdown', armOnTap, { once: true, passive: true });
-    window.addEventListener('touchstart', armOnTap, { once: true, passive: true });
+    void tryAutoStartVoice();
+
+    const armOnTap = (e: Event) => {
+      voiceController.unlock();
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-camera-trigger="true"]')) {
+        return;
+      }
+      setTimeout(() => {
+        if (!latestPropsRef.current.isModalOpen) {
+          speechRecognizer.start(true);
+        }
+      }, 150);
+    };
+    window.addEventListener('pointerdown', armOnTap, { passive: true });
+    window.addEventListener('touchstart', armOnTap, { passive: true });
 
     return () => {
       if (speechBubbleTimerRef.current) clearTimeout(speechBubbleTimerRef.current);
@@ -798,7 +700,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
 
             <button
-              onClick={() => onToggleStudyMode(!isStudyModeActive)}
+              data-camera-trigger="true"
+              onClick={() => {
+                if (!isStudyModeActive) {
+                  prewarmCameraFromClick('user', true);
+                }
+                onToggleStudyMode(!isStudyModeActive);
+              }}
               className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                 isStudyModeActive
                   ? 'bg-white text-black shadow-sm font-bold'
@@ -811,7 +719,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
 
             <button
-              onClick={() => onOpenMeditationMode()}
+              data-camera-trigger="true"
+              onClick={() => {
+                prewarmCameraFromClick('user', true);
+                onOpenMeditationMode();
+              }}
               className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               title="5-Minute Guided Meditation (Forest, Mountain, Beach)"
             >
@@ -820,6 +732,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
 
             <button
+              data-camera-trigger="true"
               onClick={() => onOpenFunMode('menu')}
               className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               title="Fun Mode — Dance, Air Piano, Tic-Tac-Toe, RPS"
@@ -829,6 +742,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
 
             <button
+              data-camera-trigger="true"
               onClick={() => onOpenGameMode('menu')}
               className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               title="Robot Vision & Control Me"
@@ -836,6 +750,36 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <Gamepad2 className="w-3.5 h-3.5" />
               <span>Robot RC</span>
             </button>
+
+            {onOpenChillMode && (
+              <button
+                data-camera-trigger="true"
+                onClick={() => {
+                  prewarmCameraFromClick('environment', true);
+                  onOpenChillMode();
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-neutral-300 hover:text-white hover:bg-neutral-900 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                title="Chill Mode — Watch Surroundings, Items & /faces"
+              >
+                <Coffee className="w-3.5 h-3.5" />
+                <span>Chill</span>
+              </button>
+            )}
+
+            {onOpenCamera && (
+              <button
+                data-camera-trigger="true"
+                onClick={() => {
+                  prewarmCameraFromClick('environment', true);
+                  onOpenCamera();
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-sky-300 hover:text-white hover:bg-neutral-900 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                title="Open Live Device Camera & Smart Vision Scan"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Cam</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">

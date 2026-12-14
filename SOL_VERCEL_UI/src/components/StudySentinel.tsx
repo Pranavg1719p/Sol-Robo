@@ -13,10 +13,22 @@ import {
   Server,
   ScanFace,
   Check,
+  RefreshCw,
 } from 'lucide-react';
 import { alertAudioEngine } from '../utils/audioAlert';
 import { getMuteState, setSectionMuted, subscribeMutes, voiceController } from '../utils/speech';
-import { acquireCameraStream, releaseCameraStream, attachStreamToVideo } from '../utils/cameraManager';
+import {
+  acquireCameraStream,
+  attachStreamToVideo,
+  cycleCameraDevice,
+  detachVideoElement,
+  formatCameraError,
+  isCameraAbortError,
+  isRunningInIframe,
+  listVideoInputDevices,
+  prewarmCameraFromClick,
+  releaseCameraStream,
+} from '../utils/cameraManager';
 
 interface NormalizedBox {
   x: number;
@@ -71,7 +83,10 @@ export const StudySentinel: React.FC<StudySentinelProps> = ({
   const wsRef = useRef<WebSocket | null>(null);
 
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraConnecting, setCameraConnecting] = useState(false);
   const [cameraError, setCameraError] = useState(false);
+  const [cameraErrorMsg, setCameraErrorMsg] = useState<string>('');
+  const [hasMultiCam, setHasMultiCam] = useState(false);
   const [serverConnected, setServerConnected] = useState(false);
   const [trackingStatus, setTrackingStatus] = useState<TrackingStatus>('loading');
   const [detectedCount, setDetectedCount] = useState<number>(0);
@@ -238,44 +253,71 @@ export const StudySentinel: React.FC<StudySentinelProps> = ({
     }
   };
 
-  const startSentinelCamera = async () => {
+  const startSentinelCamera = async (overrideDeviceId?: string | null) => {
+    setCameraConnecting(true);
+    setCameraError(false);
+    setCameraErrorMsg('');
+    detachVideoElement(videoRef.current);
+    if (streamRef.current) {
+      releaseCameraStream(streamRef.current);
+      streamRef.current = null;
+    }
+    prewarmCameraFromClick('user', true, overrideDeviceId);
     try {
       const stream = await acquireCameraStream({
         facingMode: 'user',
+        deviceId: overrideDeviceId,
         width: 1280,
         height: 720,
+        priority: 'foreground',
       });
       streamRef.current = stream;
       setCameraActive(true);
       setCameraError(false);
-      attachStreamToVideo(videoRef.current, stream);
+      setCameraErrorMsg('');
+      attachStreamToVideo(videoRef.current, stream, {
+        onTrackEnded: () => {
+          setCameraActive(false);
+          setCameraError(true);
+          setCameraErrorMsg('Webcam stopped unexpectedly — tap Retry Cam.');
+        },
+      });
+      void listVideoInputDevices().then((cams) => setHasMultiCam(cams.length > 1));
     } catch (err) {
-      console.info('iPhone Sentinel camera unavailable:', err);
+      if (isCameraAbortError(err)) return;
+      console.info('Live Sentinel camera unavailable:', err);
       setCameraError(true);
+      setCameraErrorMsg(formatCameraError(err));
       setCameraActive(false);
       setTrackingStatus('away');
+    } finally {
+      setCameraConnecting(false);
     }
   };
 
-  // Start iPhone webcam feed (suspends cleanly when GameMode or CameraViewfinder needs iPhone camera)
+  // Start live device webcam feed (suspends cleanly when GameMode or CameraViewfinder needs camera)
   useEffect(() => {
     if (cameraSuspended) {
+      detachVideoElement(videoRef.current);
       if (streamRef.current) {
         releaseCameraStream(streamRef.current);
         streamRef.current = null;
       }
       setCameraActive(false);
+      setCameraConnecting(false);
       return;
     }
 
     let isMounted = true;
+    setCameraConnecting(true);
 
-    const initCamera = async () => {
+    const initCamera = async (attempt = 0) => {
       try {
         const stream = await acquireCameraStream({
           facingMode: 'user',
           width: 1280,
           height: 720,
+          priority: 'foreground',
         });
 
         if (!isMounted) {
@@ -285,21 +327,47 @@ export const StudySentinel: React.FC<StudySentinelProps> = ({
 
         streamRef.current = stream;
         setCameraActive(true);
+        setCameraConnecting(false);
         setCameraError(false);
-        attachStreamToVideo(videoRef.current, stream);
+        setCameraErrorMsg('');
+        attachStreamToVideo(videoRef.current, stream, {
+          onTrackEnded: () => {
+            if (isMounted) {
+              setCameraActive(false);
+              setCameraError(true);
+              setCameraErrorMsg('Webcam stopped unexpectedly — tap Retry Cam.');
+            }
+          },
+        });
+        void listVideoInputDevices().then((cams) => {
+          if (isMounted) setHasMultiCam(cams.length > 1);
+        });
       } catch (err) {
-        if (!isMounted) return;
-        console.info('iPhone Sentinel camera unavailable:', err);
+        if (!isMounted || isCameraAbortError(err)) {
+          if (isMounted) setCameraConnecting(false);
+          return;
+        }
+        const name = (err as { name?: string })?.name || '';
+        if (attempt === 0 && (name === 'NotReadableError' || name === 'TrackStartError')) {
+          setTimeout(() => {
+            if (isMounted) void initCamera(1);
+          }, 650);
+          return;
+        }
+        console.info('Live Sentinel camera unavailable:', err);
+        setCameraConnecting(false);
         setCameraError(true);
+        setCameraErrorMsg(formatCameraError(err));
         setCameraActive(false);
         setTrackingStatus('away');
       }
     };
 
-    void initCamera();
+    void initCamera(0);
 
     return () => {
       isMounted = false;
+      detachVideoElement(videoRef.current);
       if (streamRef.current) {
         releaseCameraStream(streamRef.current);
         streamRef.current = null;
@@ -648,6 +716,20 @@ export const StudySentinel: React.FC<StudySentinelProps> = ({
                 <span>{enrolledCount > 0 ? 'Face' : 'Enroll'}</span>
               </button>
 
+              {hasMultiCam && (
+                <button
+                  onClick={() => {
+                    void cycleCameraDevice(streamRef.current).then((next) => {
+                      void startSentinelCamera(next?.deviceId || null);
+                    });
+                  }}
+                  className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-neutral-900 border border-neutral-700 text-sky-300 hover:text-white cursor-pointer flex items-center"
+                  title="Switch Webcam"
+                >
+                  <RefreshCw className="w-2.5 h-2.5" />
+                </button>
+              )}
+
               {alarmEnabled && (
                 <button
                   onClick={startManualAlert}
@@ -725,14 +807,46 @@ export const StudySentinel: React.FC<StudySentinelProps> = ({
             </div>
           )}
 
-          {cameraError && (
+          {!cameraActive && !cameraError && (
             <button
-              onClick={startSentinelCamera}
-              className="absolute inset-0 bg-neutral-950/95 flex flex-col items-center justify-center text-center p-2 cursor-pointer"
+              data-camera-trigger="true"
+              onClick={() => void startSentinelCamera()}
+              className="absolute inset-0 bg-neutral-950/85 flex flex-col items-center justify-center text-center p-2 cursor-pointer gap-1 z-10"
             >
-              <Camera className="w-4 h-4 text-neutral-400 animate-pulse mb-1" />
-              <span className="text-[9px] font-mono text-neutral-300 underline">Tap to Enable Cam</span>
+              <Camera className="w-4 h-4 text-white animate-pulse" />
+              <span className="text-[9px] font-mono font-bold text-white underline">
+                {cameraConnecting ? 'Starting Live Cam (Allow Popup)…' : 'Tap to Allow Camera'}
+              </span>
             </button>
+          )}
+
+          {cameraError && (
+            <div className="absolute inset-0 bg-neutral-950/95 flex flex-col items-center justify-center text-center p-1.5 gap-1 z-20 overflow-y-auto">
+              <div className="flex items-center gap-1.5 flex-wrap justify-center">
+                <button
+                  data-camera-trigger="true"
+                  onClick={() => void startSentinelCamera()}
+                  className="px-2 py-0.5 rounded bg-white text-black text-[9px] font-mono font-bold hover:bg-neutral-200 cursor-pointer"
+                >
+                  Retry Cam
+                </button>
+                {isRunningInIframe() && typeof window !== 'undefined' && (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2 py-0.5 rounded bg-sky-400 text-black text-[9px] font-mono font-bold hover:bg-sky-300"
+                  >
+                    Open Tab
+                  </a>
+                )}
+              </div>
+              {cameraErrorMsg && (
+                <span className="text-[8px] font-mono text-neutral-300 leading-tight px-1 break-words">
+                  {cameraErrorMsg}
+                </span>
+              )}
+            </div>
           )}
 
           {!effectiveAlertModal && (

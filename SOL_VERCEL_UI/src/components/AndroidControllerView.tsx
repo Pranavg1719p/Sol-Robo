@@ -37,6 +37,7 @@ import {
   CalendarClock,
   ListChecks,
   Wifi,
+  Coffee,
 } from 'lucide-react';
 import {
   getBackendBaseUrl,
@@ -78,6 +79,7 @@ const DEFAULT_CHEST_STATE: ChestSyncState = {
     fun: false,
     meditation: false,
     vision: false,
+    chill: false,
     assistant: false,
     normal: false,
   },
@@ -88,6 +90,7 @@ const DEFAULT_CHEST_STATE: ChestSyncState = {
 const SECTION_LABELS: Array<{ id: VoiceSection; label: string }> = [
   { id: 'dashboard', label: 'Home' },
   { id: 'study', label: 'Study' },
+  { id: 'chill', label: 'Chill' },
   { id: 'fun', label: 'Fun' },
   { id: 'meditation', label: 'Meditation' },
   { id: 'vision', label: 'Vision' },
@@ -114,7 +117,7 @@ export const AndroidControllerView: React.FC = () => {
   const [robotCamOnline, setRobotCamOnline] = useState(false);
   const [hwConnectedCount, setHwConnectedCount] = useState(0);
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
-  const [speedScale, setSpeedScale] = useState<number>(0.3);
+  const [speedScale, setSpeedScale] = useState<number>(0.8);
   const [laserOn, setLaserOn] = useState(false);
   const [activeDir, setActiveDir] = useState<HardwareDirection>('STOP');
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -330,6 +333,7 @@ export const AndroidControllerView: React.FC = () => {
       dashboard: 'idle',
       normal: 'idle',
       study: 'study',
+      chill: 'idle',
       meditation: 'meditate',
       fun: extra.funSubMode === 'dance' || extra.funSubMode === 'piano' ? 'dance' : 'idle',
       vision: extra.gameSubMode === 'control_me' ? 'control' : extra.gameSubMode === 'object_detection' ? 'study' : 'idle',
@@ -714,7 +718,7 @@ export const AndroidControllerView: React.FC = () => {
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+              <div className="grid grid-cols-3 sm:grid-cols-7 gap-2">
                 <button
                   onClick={() => switchChestMode('dashboard')}
                   className={`min-h-[42px] px-2 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
@@ -749,6 +753,18 @@ export const AndroidControllerView: React.FC = () => {
                 >
                   <BookOpen className="w-4 h-4" />
                   <span>Study</span>
+                </button>
+
+                <button
+                  onClick={() => switchChestMode('chill')}
+                  className={`min-h-[42px] px-2 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                    chestState.activeMode === 'chill'
+                      ? 'bg-purple-400 text-black border-purple-200'
+                      : 'bg-black border-neutral-800 text-neutral-300 hover:border-neutral-600'
+                  }`}
+                >
+                  <Coffee className="w-4 h-4" />
+                  <span>Chill</span>
                 </button>
 
                 <button
@@ -1444,7 +1460,7 @@ export const AndroidControllerView: React.FC = () => {
                 className="w-full accent-cyan-400 cursor-pointer"
               />
               <div className="flex items-center justify-between gap-0.5">
-                {[0.2, 0.25, 0.3, 0.5, 0.75, 1].map((spd) => (
+                {[0.4, 0.6, 0.8, 1].map((spd) => (
                   <button
                     key={spd}
                     onClick={() => updateSpeedPercentage(spd)}

@@ -28,7 +28,19 @@ import {
   PianoMappingOrder,
   PianoSensitivity,
 } from '../utils/airPianoTracker';
-import { acquireCameraStream, attachStreamToVideo, formatCameraError, releaseCameraStream } from '../utils/cameraManager';
+import {
+  acquireCameraStream,
+  attachStreamToVideo,
+  cycleCameraDevice,
+  detachVideoElement,
+  formatCameraError,
+  isCameraAbortError,
+  isRunningInIframe,
+  listVideoInputDevices,
+  prewarmCameraFromClick,
+  releaseCameraStream,
+  setPreferredCameraDeviceId,
+} from '../utils/cameraManager';
 import { getMuteState, setSectionMuted, subscribeMutes, voiceController } from '../utils/speech';
 import { webSerialHardware } from '../utils/webSerialHardware';
 
@@ -141,8 +153,8 @@ async function sendMotorDrive(
   if (webSerialHardware.getIsConnected() && !raghavActive) {
     void webSerialHardware.sendCommand({
       ...cmd,
-      leftMotor: Math.round(cmd.leftMotor * 0.2),
-      rightMotor: Math.round(cmd.rightMotor * 0.2),
+      leftMotor: Math.round(cmd.leftMotor * 0.8),
+      rightMotor: Math.round(cmd.rightMotor * 0.8),
     });
   }
 }
@@ -223,6 +235,7 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
   const [rpsOutcome, setRpsOutcome] = useState<'win' | 'lose' | 'tie' | null>(null);
   const [rpsScore, setRpsScore] = useState({ you: 0, sol: 0, draw: 0 });
   const [rpsCamActive, setRpsCamActive] = useState(false);
+  const [rpsCamError, setRpsCamError] = useState<string | null>(null);
   const [rpsScanningCam, setRpsScanningCam] = useState(false);
   const [rpsCountdown, setRpsCountdown] = useState<number | null>(null);
   const rpsVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -237,9 +250,11 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
   const [pianoSensitivity, setPianoSensitivity] = useState<PianoSensitivity>('normal');
   const [pianoMapping, setPianoMapping] = useState<PianoMappingOrder>('spatial');
   const [pianoHandCount, setPianoHandCount] = useState(0);
+  const [pianoCamReady, setPianoCamReady] = useState(false);
   const [pianoReady, setPianoReady] = useState(false);
   const [pianoError, setPianoError] = useState<string | null>(null);
   const [pianoRetryNonce, setPianoRetryNonce] = useState(0);
+  const [hasMultiCam, setHasMultiCam] = useState(false);
   const [pianoActiveKeys, setPianoActiveKeys] = useState<boolean[]>(() => new Array(10).fill(false));
   const [pianoLastNote, setPianoLastNote] = useState('Show both hands (10 fingers) & curl to play');
   const pianoVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -270,6 +285,9 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
     });
   }, []);
 
+  const lastExternalTrackRef = useRef<DanceTrackId | undefined>(externalDanceTrack);
+  const lastRemotePlayingRef = useRef<boolean | undefined>(remoteDancePlaying);
+
   useEffect(() => {
     if (isOpen) {
       setSubMode(initialSubMode);
@@ -277,22 +295,27 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
   }, [isOpen, initialSubMode]);
 
   useEffect(() => {
-    if (externalDanceTrack && externalDanceTrack !== danceTrack) {
+    if (!externalDanceTrack || externalDanceTrack === lastExternalTrackRef.current) return;
+    lastExternalTrackRef.current = externalDanceTrack;
+    if (externalDanceTrack !== danceTrack) {
       setDanceTrack(externalDanceTrack);
       if (isDancing) {
         void startDanceWithTrack(externalDanceTrack);
       }
     }
-  }, [externalDanceTrack]);
+  }, [externalDanceTrack, danceTrack, isDancing]);
 
   useEffect(() => {
-    if (!isOpen || subMode !== 'dance' || typeof remoteDancePlaying !== 'boolean') return;
+    if (typeof remoteDancePlaying !== 'boolean') return;
+    if (remoteDancePlaying === lastRemotePlayingRef.current) return;
+    lastRemotePlayingRef.current = remoteDancePlaying;
+    if (!isOpen || subMode !== 'dance') return;
     if (remoteDancePlaying && !isDancing) {
       void startDanceWithTrack(danceTrack);
     } else if (!remoteDancePlaying && isDancing) {
       stopDance();
     }
-  }, [remoteDancePlaying, isOpen, subMode]);
+  }, [remoteDancePlaying, isOpen, subMode, isDancing, danceTrack]);
 
   const changeSubMode = (next: FunSubMode) => {
     setSubMode(next);
@@ -306,12 +329,13 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
   };
 
   const stopRpsCam = () => {
-    if (rpsVideoRef.current) rpsVideoRef.current.srcObject = null;
+    detachVideoElement(rpsVideoRef.current);
     if (rpsStreamRef.current) {
       releaseCameraStream(rpsStreamRef.current);
       rpsStreamRef.current = null;
     }
     setRpsCamActive(false);
+    setRpsCamError(null);
     setRpsCountdown(null);
   };
 
@@ -319,12 +343,13 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
     pianoTrackerRef.current?.dispose();
     pianoTrackerRef.current = null;
     pianoAudio.stopAll();
-    if (pianoVideoRef.current) pianoVideoRef.current.srcObject = null;
+    detachVideoElement(pianoVideoRef.current);
     if (pianoStreamRef.current) {
       releaseCameraStream(pianoStreamRef.current);
       pianoStreamRef.current = null;
     }
     setPianoHandCount(0);
+    setPianoCamReady(false);
     setPianoReady(false);
     setPianoActiveKeys(new Array(10).fill(false));
   };
@@ -390,22 +415,16 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
   const startDanceWithTrack = async (trackId: DanceTrackId) => {
     danceAudio.unlock();
     voiceController.stop();
+    lastExternalTrackRef.current = trackId;
+    lastRemotePlayingRef.current = true;
     setDanceTrack(trackId);
     onDanceTrackChange?.(trackId);
     setIsDancing(true);
     onDancePlayingChange?.(true);
     syncEye('dance', 'dance');
 
-    const isRaghavSlowMo = trackId === 'bezubaan_slowed';
     if (webSerialHardware.getIsConnected()) {
-      void webSerialHardware.sendRawLine(isRaghavSlowMo ? 'RAGHAV:0' : 'STOP_DANCE');
-    }
-    if (isRaghavSlowMo) {
-      void sendMotorDrive('STOP', 0, 0, 'dance', 0, 0, 90, 90, {
-        source: 'dance',
-        raghavMode: true,
-        raghavPhaseMs: 0,
-      });
+      void webSerialHardware.sendRawLine('STOP_DANCE');
     }
 
     const ok = await danceAudio.start(trackId, {
@@ -420,14 +439,15 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
         if (shouldSendCommand) {
           void sendMotorDrive(tel.dir, tel.leftMotor, tel.rightMotor, 'dance', lx, ly, tel.pan, tel.tilt, {
             source: 'dance',
-            raghavMode: tel.trackId === 'bezubaan_slowed',
-            raghavPhaseMs: Math.round((tel.currentTime || 0) * 1000),
+            raghavMode: false,
+            raghavPhaseMs: 0,
           });
         }
       },
     });
 
     if (!ok) {
+      lastRemotePlayingRef.current = false;
       setIsDancing(false);
       onDancePlayingChange?.(false);
       setDanceMoveLabel('TAP PLAY TO START');
@@ -440,6 +460,7 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
 
   const stopDance = () => {
     danceAudio.stop();
+    lastRemotePlayingRef.current = false;
     setIsDancing(false);
     onDancePlayingChange?.(false);
     setDanceMoveLabel('PAUSED');
@@ -564,6 +585,8 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
       stopRpsCam();
       return;
     }
+    setRpsCamError(null);
+    prewarmCameraFromClick('user', true);
     try {
       const stream = await acquireCameraStream({
         facingMode: 'user',
@@ -573,13 +596,23 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
       });
       rpsStreamRef.current = stream;
       setRpsCamActive(true);
+      setRpsCamError(null);
       requestAnimationFrame(() => {
         if (rpsVideoRef.current) {
-          attachStreamToVideo(rpsVideoRef.current, stream);
+          attachStreamToVideo(rpsVideoRef.current, stream, {
+            onTrackEnded: () => {
+              setRpsCamActive(false);
+              setRpsCamError('Camera disconnected — tap Hand Cam to restart');
+            },
+          });
         }
       });
     } catch (err) {
-      setRpsVerdict(formatCameraError(err));
+      if (!isCameraAbortError(err)) {
+        const msg = formatCameraError(err);
+        setRpsCamError(msg);
+        setRpsVerdict(msg);
+      }
     }
   };
 
@@ -669,8 +702,9 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
 
     let cancelled = false;
     setPianoError(null);
+    setPianoCamReady(false);
     setPianoReady(false);
-    setPianoLastNote('Loading 10-finger tracker…');
+    setPianoLastNote('Starting live camera…');
 
     const startAirPiano = async () => {
       try {
@@ -686,8 +720,24 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
         }
         pianoStreamRef.current = stream;
         if (pianoVideoRef.current) {
-          attachStreamToVideo(pianoVideoRef.current, stream);
+          attachStreamToVideo(pianoVideoRef.current, stream, {
+            onFrameReady: () => {
+              if (!cancelled) setPianoCamReady(true);
+            },
+            onTrackEnded: () => {
+              if (!cancelled) {
+                setPianoCamReady(false);
+                setPianoError('Camera stopped unexpectedly — tap Retry Camera.');
+              }
+            },
+          });
         }
+        setPianoCamReady(true);
+        setPianoLastNote('Camera live • Loading 10-finger AI…');
+        void listVideoInputDevices().then((cams) => {
+          if (!cancelled) setHasMultiCam(cams.length > 1);
+        });
+
         if (cancelled || !pianoVideoRef.current || !pianoCanvasRef.current) return;
 
         const tracker = new AirPianoTracker();
@@ -707,10 +757,11 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
               setPianoLastNote('Raise 1 or 2 hands — curl any of 10 fingers');
             }
           },
-          onError: (msg) => {
+          onError: () => {
             if (!cancelled) {
-              setPianoError(msg);
-              setPianoLastNote('Tracker unavailable — tap keys below');
+              // Keep live video visible even if WebGL hand-tracker fails; bottom 10 keys stay playable
+              setPianoReady(false);
+              setPianoLastNote('Hand tracker unavailable — tap 10 keys below');
             }
           },
           onStatus: (handCount, slots) => {
@@ -730,7 +781,8 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
           },
         });
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && !isCameraAbortError(err)) {
+          setPianoCamReady(false);
           setPianoError(formatCameraError(err));
           setPianoLastNote('Touch/Click 10 keys ready');
         }
@@ -876,7 +928,11 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
               </button>
 
               <button
-                onClick={() => changeSubMode('piano')}
+                data-camera-trigger="true"
+                onClick={() => {
+                  prewarmCameraFromClick(pianoFacing, true);
+                  changeSubMode('piano');
+                }}
                 className="rounded-2xl bg-black hover:bg-neutral-900 border border-neutral-800 hover:border-sky-400/60 p-2.5 flex flex-col items-center justify-center text-center gap-1.5 transition-all cursor-pointer active:scale-[0.98]"
               >
                 <div className="w-10 h-10 rounded-xl bg-sky-950/60 border border-sky-500/40 flex items-center justify-center">
@@ -920,7 +976,9 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
                 <span className="text-[11px] font-mono text-neutral-400">Robot Vision &amp; RC:</span>
                 <div className="flex items-center gap-2">
                   <button
+                    data-camera-trigger="true"
                     onClick={() => {
+                      prewarmCameraFromClick('environment', true);
                       cleanupAllFun();
                       onSwitchToGameMode('object_detection');
                     }}
@@ -930,7 +988,9 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
                     <span>Object Detection</span>
                   </button>
                   <button
+                    data-camera-trigger="true"
                     onClick={() => {
+                      prewarmCameraFromClick('environment', true);
                       cleanupAllFun();
                       onSwitchToGameMode('control_me');
                     }}
@@ -997,12 +1057,13 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
                 ref={danceVideoRef}
                 src="/assets/aistudio/WhatsApp_Video_2026-11-21_at_3.02.39_PM_45aa8a6c.mp4"
                 playsInline
+                muted
                 loop
                 preload="auto"
                 className={
                   danceTrack === 'uploaded_video'
                     ? 'h-full max-h-[125px] aspect-video rounded-xl object-cover border border-white/15 bg-black shrink-0 z-10'
-                    : 'hidden'
+                    : 'w-px h-px opacity-0 pointer-events-none absolute -z-10'
                 }
               />
 
@@ -1038,7 +1099,7 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
                   ? 'STOP DANCE'
                   : danceTrack === 'bezubaan_slowed'
                   ? 'PLAY BEZUBAAN SLOW-MO'
-                  : 'PLAY BEAT DANCE'}
+                  : 'PLAY ONGZY BONGZY'}
               </span>
             </button>
           </div>
@@ -1147,6 +1208,7 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
                   {rpsVerdict}
                 </span>
                 <button
+                  data-camera-trigger="true"
                   onClick={toggleRpsCamera}
                   className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap ${
                     rpsCamActive
@@ -1158,6 +1220,31 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
                   <span>{rpsCamActive ? 'Hide Cam' : 'Hand Cam'}</span>
                 </button>
               </div>
+
+              {rpsCamError && !rpsCamActive && (
+                <div className="rounded-xl bg-red-950/75 border border-red-500/40 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px] font-mono text-red-100">
+                  <span className="truncate">{rpsCamError}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      data-camera-trigger="true"
+                      onClick={toggleRpsCamera}
+                      className="px-2 py-0.5 rounded bg-white text-black font-bold cursor-pointer"
+                    >
+                      Allow Cam
+                    </button>
+                    {isRunningInIframe() && typeof window !== 'undefined' && (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2 py-0.5 rounded bg-sky-400 text-black font-bold"
+                      >
+                        Open Tab
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {rpsCamActive ? (
                 <div className="relative flex-1 rounded-xl bg-neutral-950 border border-white/10 overflow-hidden flex items-center justify-center min-h-0">
@@ -1327,12 +1414,30 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
                 </button>
 
                 <button
-                  onClick={() => setPianoFacing((f) => (f === 'user' ? 'environment' : 'user'))}
+                  onClick={() => {
+                    setPreferredCameraDeviceId(null);
+                    setPianoFacing((f) => (f === 'user' ? 'environment' : 'user'));
+                  }}
                   className="py-1 px-2 rounded-lg bg-black hover:bg-neutral-900 border border-white/15 text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
                   <RefreshCw className="w-3 h-3" />
                   <span>{pianoFacing === 'user' ? 'Front' : 'Rear'}</span>
                 </button>
+
+                {hasMultiCam && (
+                  <button
+                    onClick={() => {
+                      void cycleCameraDevice(pianoStreamRef.current).then(() => {
+                        setPianoRetryNonce((n) => n + 1);
+                      });
+                    }}
+                    className="py-1 px-2 rounded-lg bg-black hover:bg-neutral-900 border border-white/15 text-sky-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    title="Switch webcam device"
+                  >
+                    <Camera className="w-3 h-3" />
+                    <span>Cam</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1350,17 +1455,37 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
                 className="absolute inset-0 w-full h-full pointer-events-none"
               />
 
-              {pianoError && (
+              {(pianoError || !pianoCamReady) && (
                 <div className="absolute inset-0 z-10 bg-black/82 flex flex-col items-center justify-center p-4 text-center gap-2">
                   <Camera className="w-7 h-7 text-neutral-400" />
-                  <p className="text-xs font-mono text-neutral-200 max-w-sm">{pianoError}</p>
-                  <button
-                    onClick={() => setPianoRetryNonce((n) => n + 1)}
-                    className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-neutral-200 text-black font-mono text-xs font-bold cursor-pointer flex items-center gap-1.5"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Retry Camera</span>
-                  </button>
+                  <p className="text-xs font-mono text-neutral-200 max-w-sm">
+                    {pianoError || 'Tap Allow Camera if browser permission prompt did not open'}
+                  </p>
+                  <div className="flex items-center gap-2 flex-wrap justify-center">
+                    <button
+                      data-camera-trigger="true"
+                      onClick={() => {
+                        stopPianoCam();
+                        prewarmCameraFromClick(pianoFacing, true);
+                        setPianoError(null);
+                        setPianoRetryNonce((n) => n + 1);
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-neutral-200 text-black font-mono text-xs font-bold cursor-pointer flex items-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>{pianoError ? 'Retry Camera' : 'Allow Camera'}</span>
+                    </button>
+                    {pianoError && isRunningInIframe() && typeof window !== 'undefined' && (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3.5 py-1.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-black font-mono text-xs font-bold"
+                      >
+                        Open in New Tab
+                      </a>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1373,14 +1498,18 @@ export const FunModeModal: React.FC<FunModeModalProps> = ({
                         ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
                         : pianoHandCount === 1
                         ? 'bg-sky-400 shadow-[0_0_8px_#38bdf8]'
+                        : pianoCamReady
+                        ? 'bg-amber-400'
                         : 'bg-neutral-500'
                     }`}
                   />
                   <span>
                     {pianoError
                       ? 'Camera Unavailable — Keys Ready'
+                      : !pianoCamReady
+                      ? 'Starting Live Camera…'
                       : !pianoReady
-                      ? 'Loading 10-Finger Tracker…'
+                      ? 'Camera Live • Loading 10-Finger AI…'
                       : pianoHandCount === 2
                       ? '10 Fingers Active (Both Hands)'
                       : pianoHandCount === 1

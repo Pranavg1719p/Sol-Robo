@@ -16,7 +16,13 @@ import { MeditationEnv } from '../types';
 import { SolStatusVisual } from './SolStatusVisual';
 import { meditationAudio } from '../utils/meditationAudio';
 import { getMuteState, setSectionMuted, subscribeMutes, voiceController } from '../utils/speech';
-import { acquireCameraStream, attachStreamToVideo, releaseCameraStream } from '../utils/cameraManager';
+import {
+  acquireCameraStream,
+  attachStreamToVideo,
+  detachVideoElement,
+  prewarmCameraFromClick,
+  releaseCameraStream,
+} from '../utils/cameraManager';
 import { pushOledEyeState } from '../utils/oledSync';
 
 interface MeditationModeModalProps {
@@ -135,9 +141,7 @@ export const MeditationModeModal: React.FC<MeditationModeModalProps> = ({
       clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
     }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
+    detachVideoElement(videoRef.current);
     if (streamRef.current) {
       releaseCameraStream(streamRef.current);
       streamRef.current = null;
@@ -233,7 +237,7 @@ export const MeditationModeModal: React.FC<MeditationModeModalProps> = ({
   // Background user camera Eye-Open Monitor while meditating (visible 1x1 live video avoids iOS/Chrome black-frame throttle)
   useEffect(() => {
     if (!isOpen || !active) {
-      if (videoRef.current) videoRef.current.srcObject = null;
+      detachVideoElement(videoRef.current);
       if (streamRef.current) {
         releaseCameraStream(streamRef.current);
         streamRef.current = null;
@@ -250,7 +254,7 @@ export const MeditationModeModal: React.FC<MeditationModeModalProps> = ({
     canvas.height = 210;
     const ctx = canvas.getContext('2d');
 
-    const initEyeCam = async () => {
+    const initEyeCam = async (attempt = 0) => {
       setEyeStatus('connecting');
       try {
         const stream = await acquireCameraStream({
@@ -265,7 +269,11 @@ export const MeditationModeModal: React.FC<MeditationModeModalProps> = ({
         }
         streamRef.current = stream;
         if (videoRef.current) {
-          attachStreamToVideo(videoRef.current, stream);
+          attachStreamToVideo(videoRef.current, stream, {
+            onTrackEnded: () => {
+              if (!cancelled) setEyeStatus('unavailable');
+            },
+          });
         }
 
         const runEyeCheck = async () => {
@@ -332,17 +340,25 @@ export const MeditationModeModal: React.FC<MeditationModeModalProps> = ({
         setTimeout(() => {
           void runEyeCheck();
         }, 900);
-      } catch {
-        if (!cancelled) setEyeStatus('unavailable');
+      } catch (err) {
+        if (cancelled) return;
+        const errName = (err as { name?: string })?.name || '';
+        if (attempt === 0 && (errName === 'NotReadableError' || errName === 'TrackStartError')) {
+          setTimeout(() => {
+            if (!cancelled) void initEyeCam(1);
+          }, 650);
+          return;
+        }
+        setEyeStatus('unavailable');
       }
     };
 
-    void initEyeCam();
+    void initEyeCam(0);
 
     return () => {
       cancelled = true;
       if (checkTimer) clearInterval(checkTimer);
-      if (videoRef.current) videoRef.current.srcObject = null;
+      detachVideoElement(videoRef.current);
       if (streamRef.current) {
         releaseCameraStream(streamRef.current);
         streamRef.current = null;
@@ -401,6 +417,7 @@ export const MeditationModeModal: React.FC<MeditationModeModalProps> = ({
     voiceController.unlock();
     meditationAudio.unlock();
     if (!active) {
+      prewarmCameraFromClick('user', true);
       lastSpokenKeyRef.current = '';
     }
     onActiveChange(!active);
@@ -584,6 +601,7 @@ export const MeditationModeModal: React.FC<MeditationModeModalProps> = ({
 
             <div className="w-full flex items-center justify-center gap-2.5 pt-2 border-t border-white/10">
               <button
+                data-camera-trigger="true"
                 onClick={handleTogglePlayPause}
                 className={`min-h-[42px] px-5 py-2 rounded-xl font-semibold text-xs flex items-center gap-2 cursor-pointer transition-all whitespace-nowrap ${
                   active

@@ -141,17 +141,22 @@ async function getDualHandLandmarker(): Promise<HandLandmarker> {
   cachedDualHandLandmarkerPromise = (async () => {
     const vision = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
     try {
-      return await HandLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: '/mediapipe/hand_landmarker.task',
-          delegate: 'GPU',
-        },
-        runningMode: 'VIDEO',
-        numHands: 2,
-        minHandDetectionConfidence: 0.45,
-        minHandPresenceConfidence: 0.45,
-        minTrackingConfidence: 0.45,
-      });
+      return await Promise.race([
+        HandLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath: '/mediapipe/hand_landmarker.task',
+            delegate: 'GPU',
+          },
+          runningMode: 'VIDEO',
+          numHands: 2,
+          minHandDetectionConfidence: 0.45,
+          minHandPresenceConfidence: 0.45,
+          minTrackingConfidence: 0.45,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('GPU delegate init timeout')), 7000)
+        ),
+      ]);
     } catch {
       return await HandLandmarker.createFromOptions(vision, {
         baseOptions: {
@@ -219,8 +224,12 @@ export class AirPianoTracker {
           if (vTime !== this.lastVideoTime) {
             this.lastVideoTime = vTime;
             const nowMs = performance.now();
-            const result = landmarker.detectForVideo(vid, nowMs);
-            this.processResult(result.landmarks || [], nowMs, opts);
+            try {
+              const result = landmarker.detectForVideo(vid, nowMs);
+              this.processResult(result.landmarks || [], nowMs, opts);
+            } catch {
+              // Skip transient frame/GPU timestamp errors without killing RAF loop
+            }
           }
         }
 

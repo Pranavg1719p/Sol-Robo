@@ -3,6 +3,7 @@ import { Volume2, VolumeX, ArrowLeft, BookOpen, Sparkles, Crosshair } from 'luci
 import { pushOledEyeState } from '../utils/oledSync';
 import type { FunSubMode } from '../types';
 import { getMuteState, setSectionMuted, subscribeMutes } from '../utils/speech';
+import { prewarmCameraFromClick } from '../utils/cameraManager';
 
 interface NormalEyeStageProps {
   onExitNormalMode: () => void;
@@ -547,7 +548,11 @@ export const NormalEyeStage: React.FC<NormalEyeStageProps> = ({
           </button>
 
           <button
-            onClick={onSwitchToStudyMode}
+            data-camera-trigger="true"
+            onClick={() => {
+              prewarmCameraFromClick('user', true);
+              onSwitchToStudyMode();
+            }}
             className="min-h-[42px] px-3.5 py-2 rounded-xl bg-neutral-950/85 hover:bg-neutral-900 border border-white/15 text-xs font-medium text-neutral-300 hover:text-white hidden sm:flex items-center gap-1.5 transition-colors cursor-pointer backdrop-blur-md whitespace-nowrap"
           >
             <BookOpen className="w-3.5 h-3.5" />

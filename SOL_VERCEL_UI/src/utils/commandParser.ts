@@ -212,6 +212,34 @@ export function parseQuickVoiceCommand(input: string): ParseResult {
     };
   }
 
+  // Chill Mode (silent switch)
+  if (
+    lower.includes('stop chill') ||
+    lower.includes('chill off') ||
+    lower.includes('chill band') ||
+    lower.includes('exit chill')
+  ) {
+    return {
+      isLocalMatch: true,
+      silent: true,
+      action: { type: 'STOP_CHILL_MODE', silent: true },
+    };
+  }
+
+  if (
+    lower.includes('chill mode') ||
+    lower.includes('start chill') ||
+    lower.includes('chill karo') ||
+    lower.includes('surroundings') ||
+    lower.includes('look around')
+  ) {
+    return {
+      isLocalMatch: true,
+      silent: true,
+      action: { type: 'START_CHILL_MODE', silent: true },
+    };
+  }
+
   // Study Mode (silent switch)
   if (
     lower.includes('stop study') ||

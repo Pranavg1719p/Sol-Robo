@@ -19,6 +19,7 @@ const DEFAULT_SECTION_MUTES: Record<VoiceSection, boolean> = {
   fun: false,
   meditation: false,
   vision: false,
+  chill: false,
   assistant: false,
   normal: false,
 };

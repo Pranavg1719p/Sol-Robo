@@ -1046,7 +1046,7 @@ export const LaptopServerConsole: React.FC<LaptopServerConsoleProps> = ({ onSwit
                     <span>SPEED PERCENTAGE</span>
                   </span>
                   <span className="text-cyan-300 font-bold">
-                    {Math.round((hwCommand?.speedScale ?? 0.3) * 100)}%
+                    {Math.round((hwCommand?.speedScale ?? 0.8) * 100)}%
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1058,13 +1058,13 @@ export const LaptopServerConsole: React.FC<LaptopServerConsoleProps> = ({ onSwit
                     min={15}
                     max={100}
                     step={5}
-                    value={Math.round((hwCommand?.speedScale ?? 0.3) * 100)}
+                    value={Math.round((hwCommand?.speedScale ?? 0.8) * 100)}
                     onChange={(e) => void handleGlobalSpeedChange(Number(e.target.value))}
                     className="flex-1 min-w-[120px] accent-cyan-400 cursor-pointer"
                   />
                   <div className="flex items-center gap-1">
-                    {[20, 25, 30, 50, 75, 100].map((pct) => {
-                      const active = Math.round((hwCommand?.speedScale ?? 0.3) * 100) === pct;
+                    {[40, 60, 80, 100].map((pct) => {
+                      const active = Math.round((hwCommand?.speedScale ?? 0.8) * 100) === pct;
                       return (
                         <button
                           key={pct}

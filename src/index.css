@@ -1,0 +1,174 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #000000;
+    color: #f8fafc;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+  }
+}
+
+/* Futuristic Silver & White Glow Utilities */
+.glow-silver {
+  box-shadow: 0 0 15px rgba(255, 255, 255, 0.25), 0 0 30px rgba(220, 225, 235, 0.15);
+}
+
+.glow-silver-lg {
+  box-shadow: 0 0 25px rgba(255, 255, 255, 0.4), 0 0 50px rgba(200, 210, 230, 0.2);
+}
+
+.glow-silver-pill {
+  box-shadow: 0 0 20px rgba(255, 255, 255, 0.2), inset 0 0 15px rgba(255, 255, 255, 0.05);
+}
+
+.glow-text-silver {
+  text-shadow: 0 0 12px rgba(255, 255, 255, 0.7), 0 0 24px rgba(220, 230, 245, 0.4);
+}
+
+.glow-svg-silver {
+  filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.8)) drop-shadow(0 0 18px rgba(200, 215, 240, 0.45));
+}
+
+.glow-svg-subtle {
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.4));
+}
+
+/* Vibrant Neon Blue Glow Utilities (matching Image 3 & 6) */
+.glow-cyan {
+  box-shadow: 0 0 20px rgba(56, 189, 248, 0.45), 0 0 45px rgba(14, 165, 233, 0.25);
+}
+
+.glow-cyan-lg {
+  box-shadow: 0 0 30px rgba(56, 189, 248, 0.65), 0 0 60px rgba(2, 132, 199, 0.35);
+}
+
+.glow-text-cyan {
+  text-shadow: 0 0 12px rgba(56, 189, 248, 0.8), 0 0 28px rgba(14, 165, 233, 0.5);
+}
+
+.glow-svg-cyan {
+  filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.95)) drop-shadow(0 0 24px rgba(2, 132, 199, 0.65));
+}
+
+/* Red Emergency Intruder Alert Glow Utilities */
+.glow-red {
+  box-shadow: 0 0 25px rgba(239, 68, 68, 0.7), 0 0 60px rgba(220, 38, 38, 0.45);
+}
+
+.glow-text-red {
+  text-shadow: 0 0 14px rgba(239, 68, 68, 0.9), 0 0 30px rgba(185, 28, 28, 0.7);
+}
+
+.glow-svg-red {
+  filter: drop-shadow(0 0 12px rgba(239, 68, 68, 1)) drop-shadow(0 0 26px rgba(185, 28, 28, 0.85));
+}
+
+/* Glass panel with soft silver border */
+.glass-panel {
+  background: rgba(14, 16, 20, 0.75);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.glass-panel-active {
+  background: rgba(22, 25, 32, 0.85);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 0 25px rgba(255, 255, 255, 0.15);
+}
+
+/* iPhone Landscape Safe Area Padding Helpers */
+.safe-left {
+  padding-left: max(16px, env(safe-area-inset-left));
+}
+
+.safe-right {
+  padding-right: max(16px, env(safe-area-inset-right));
+}
+
+.safe-top {
+  padding-top: max(12px, env(safe-area-inset-top));
+}
+
+.safe-bottom {
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+
+/* Custom subtle scrollbar */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+}
+
+@keyframes solFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
+@keyframes solFadeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes solScaleUp {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-sol-float {
+  animation: solFloat 4.2s ease-in-out infinite;
+}
+
+.animate-fade-in {
+  animation: solFadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-scale-up {
+  animation: solScaleUp 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sol-float,
+  .animate-pulse,
+  .animate-bounce {
+    animation: none !important;
+  }
+}
+

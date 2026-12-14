@@ -20,7 +20,19 @@ import {
 import { GameSubMode, HardwareCommand } from '../types';
 import { getMuteState, setSectionMuted, subscribeMutes, voiceController, speechRecognizer } from '../utils/speech';
 import { webSerialHardware } from '../utils/webSerialHardware';
-import { acquireCameraStream, attachStreamToVideo, formatCameraError, releaseCameraStream } from '../utils/cameraManager';
+import {
+  acquireCameraStream,
+  attachStreamToVideo,
+  cycleCameraDevice,
+  detachVideoElement,
+  formatCameraError,
+  isCameraAbortError,
+  isRunningInIframe,
+  listVideoInputDevices,
+  prewarmCameraFromClick,
+  releaseCameraStream,
+  setPreferredCameraDeviceId,
+} from '../utils/cameraManager';
 import { pushOledEyeState } from '../utils/oledSync';
 import { getBackendBaseUrl, isHostedUiOnlyOrigin } from '../utils/backendConfig';
 
@@ -119,6 +131,7 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
   const [phoneCamReady, setPhoneCamReady] = useState(false);
   const [phoneCamError, setPhoneCamError] = useState<string | null>(null);
   const [phoneCamRetryNonce, setPhoneCamRetryNonce] = useState(0);
+  const [hasMultiCam, setHasMultiCam] = useState(false);
   const phoneVideoRef = useRef<HTMLVideoElement | null>(null);
   const phoneStreamRef = useRef<MediaStream | null>(null);
 
@@ -131,7 +144,7 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
     pan: 90,
     tilt: 90,
     source: 'idle',
-    speedScale: 0.3,
+    speedScale: 0.8,
     timestamp: Date.now(),
   });
   const [hwClientsCount, setHwClientsCount] = useState(0);
@@ -233,9 +246,7 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
       camSenderWsRef.current.close();
       camSenderWsRef.current = null;
     }
-    if (phoneVideoRef.current) {
-      phoneVideoRef.current.srcObject = null;
-    }
+    detachVideoElement(phoneVideoRef.current);
     if (phoneStreamRef.current) {
       releaseCameraStream(phoneStreamRef.current);
       phoneStreamRef.current = null;
@@ -392,8 +403,13 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
 
     let cancelled = false;
 
-    const startPhoneCamera = async () => {
+    const startPhoneCamera = async (attempt = 0) => {
       setPhoneCamError(null);
+      detachVideoElement(phoneVideoRef.current);
+      if (phoneStreamRef.current) {
+        releaseCameraStream(phoneStreamRef.current);
+        phoneStreamRef.current = null;
+      }
       try {
         const stream = await acquireCameraStream({
           facingMode: phoneCamFacing,
@@ -406,9 +422,19 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
           return;
         }
         phoneStreamRef.current = stream;
-        attachStreamToVideo(phoneVideoRef.current, stream);
+        attachStreamToVideo(phoneVideoRef.current, stream, {
+          onTrackEnded: () => {
+            if (!cancelled) {
+              setPhoneCamReady(false);
+              setPhoneCamError('Camera disconnected — tap Retry Camera.');
+            }
+          },
+        });
         setPhoneCamReady(true);
         setEsp32CamOnline(true);
+        void listVideoInputDevices().then((cams) => {
+          if (!cancelled) setHasMultiCam(cams.length > 1);
+        });
 
         if (subMode === 'control_me' || subMode === 'object_detection') {
           const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -439,13 +465,19 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
           }, 125);
         }
       } catch (err) {
-        if (!cancelled) {
-          setPhoneCamError(formatCameraError(err));
+        if (cancelled || isCameraAbortError(err)) return;
+        const name = (err as { name?: string })?.name || '';
+        if (attempt === 0 && (name === 'NotReadableError' || name === 'TrackStartError')) {
+          setTimeout(() => {
+            if (!cancelled) void startPhoneCamera(1);
+          }, 650);
+          return;
         }
+        setPhoneCamError(formatCameraError(err));
       }
     };
 
-    void startPhoneCamera();
+    void startPhoneCamera(0);
 
     return () => {
       cancelled = true;
@@ -625,69 +657,75 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
     };
   }, [isOpen, subMode, detectPhase, targetObjectName, phoneCamFacing]);
 
-  // Voice navigation inside modal
+  // Voice navigation inside modal (deferred until camera is active/error-resolved AND mic permission already granted)
   useEffect(() => {
-    if (!isOpen || !speechRecognizer.isSupported()) return;
+    if (!isOpen || subMode === 'menu' || (!phoneCamReady && !phoneCamError) || !speechRecognizer.isSupported()) return;
+    let cancelled = false;
 
-    speechRecognizer.setWakeWordActive(false);
-    speechRecognizer.setCallbacks(
-      (transcript, isFinal) => {
-        if (!isFinal) return;
-        const clean = transcript.trim();
-        const lower = clean.toLowerCase();
-        if (!clean) return;
-
-        if (
-          lower.includes('close game') ||
-          lower.includes('exit game') ||
-          lower === 'close' ||
-          lower === 'exit' ||
-          lower.includes('band karo')
-        ) {
-          handleExitModal();
+    const armVoiceIfPermitted = async () => {
+      try {
+        const perms = navigator.permissions;
+        if (perms?.query) {
+          const st = await perms.query({ name: 'microphone' as PermissionName });
+          if (st.state !== 'granted') return;
+        } else {
           return;
         }
+      } catch {
+        return;
+      }
+      if (cancelled) return;
 
-        if (lower === 'back' || lower.includes('wapas') || lower.includes('menu')) {
-          void stopAllHardware();
-          setDetectPhase('awaiting_object');
-          changeSubMode('menu');
-          return;
-        }
+      speechRecognizer.setWakeWordActive(false);
+      speechRecognizer.setCallbacks(
+        (transcript, isFinal) => {
+          if (!isFinal) return;
+          const clean = transcript.trim();
+          const lower = clean.toLowerCase();
+          if (!clean) return;
 
-        if (subModeRef.current === 'menu') {
-          if (lower.includes('object') || lower.includes('detection') || lower === '1') {
+          if (
+            lower.includes('close game') ||
+            lower.includes('exit game') ||
+            lower === 'close' ||
+            lower === 'exit' ||
+            lower.includes('band karo')
+          ) {
+            handleExitModal();
+            return;
+          }
+
+          if (lower === 'back' || lower.includes('wapas') || lower.includes('menu')) {
+            void stopAllHardware();
             setDetectPhase('awaiting_object');
-            changeSubMode('object_detection');
+            changeSubMode('menu');
             return;
           }
-          if (lower.includes('control') || lower === '2') {
-            changeSubMode('control_me');
-            return;
-          }
-          return;
-        }
 
-        if (subModeRef.current === 'object_detection') {
-          if (lower.includes('search again') || lower.includes('firse') || lower.includes('new target')) {
-            void handleResumeSearch();
-            return;
+          if (subModeRef.current === 'object_detection') {
+            if (lower.includes('search again') || lower.includes('firse') || lower.includes('new target')) {
+              void handleResumeSearch();
+              return;
+            }
+            if (detectPhaseRef.current === 'awaiting_object' || lower.length > 2) {
+              void handleRequestedObject(clean);
+            }
           }
-          if (detectPhaseRef.current === 'awaiting_object' || lower.length > 2) {
-            void handleRequestedObject(clean);
-          }
-        }
-      },
-      () => setIsVoiceListening(false),
-      (listening) => setIsVoiceListening(listening)
-    );
+        },
+        () => setIsVoiceListening(false),
+        (listening) => setIsVoiceListening(listening)
+      );
 
-    speechRecognizer.start(true);
+      speechRecognizer.start(true);
+    };
+
+    void armVoiceIfPermitted();
     return () => {
+      cancelled = true;
       speechRecognizer.stop();
       setIsVoiceListening(false);
     };
-  }, [isOpen]);
+  }, [isOpen, subMode, phoneCamReady, phoneCamError]);
 
   const handleExitModal = () => {
     clearInterval(patrolTimerRef.current);
@@ -815,7 +853,9 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
         {subMode === 'menu' && (
           <div className="flex-1 grid grid-cols-2 gap-4 items-center py-3 px-1 sm:px-4">
             <button
+              data-camera-trigger="true"
               onClick={() => {
+                prewarmCameraFromClick(phoneCamFacing, true);
                 setDetectPhase('awaiting_object');
                 changeSubMode('object_detection');
               }}
@@ -836,7 +876,11 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
             </button>
 
             <button
-              onClick={() => changeSubMode('control_me')}
+              data-camera-trigger="true"
+              onClick={() => {
+                prewarmCameraFromClick(phoneCamFacing, true);
+                changeSubMode('control_me');
+              }}
               className="group h-full max-h-[240px] rounded-2xl bg-black hover:bg-neutral-900 border border-white/10 hover:border-emerald-400/60 p-4 sm:p-5 flex flex-col items-center justify-center text-center gap-3 transition-all cursor-pointer active:scale-[0.98]"
             >
               <div className="w-12 h-12 rounded-2xl bg-emerald-950/60 border border-emerald-500/40 flex items-center justify-center">
@@ -868,18 +912,34 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
                 className={`w-full h-full object-cover ${phoneCamFacing === 'user' ? 'scale-x-[-1]' : ''}`}
               />
               {!phoneCamReady && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-black/80 gap-2">
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-black/80 gap-2 z-10">
                   <Camera className="w-7 h-7 text-neutral-500" />
-                  <p className="text-xs font-mono text-neutral-300 max-w-xs">{phoneCamError || 'Starting Live iPhone Path Cam…'}</p>
-                  {phoneCamError && (
+                  <p className="text-xs font-mono text-neutral-300 max-w-xs">{phoneCamError || 'Starting Camera…'}</p>
+                  <div className="flex items-center gap-2 flex-wrap justify-center">
                     <button
-                      onClick={() => setPhoneCamRetryNonce((n) => n + 1)}
+                      data-camera-trigger="true"
+                      onClick={() => {
+                        stopPhoneCam();
+                        prewarmCameraFromClick(phoneCamFacing, true);
+                        setPhoneCamError(null);
+                        setPhoneCamRetryNonce((n) => n + 1);
+                      }}
                       className="px-3 py-1 rounded-xl bg-white hover:bg-neutral-200 text-black text-xs font-mono font-bold cursor-pointer flex items-center gap-1"
                     >
                       <RefreshCw className="w-3 h-3" />
-                      <span>Retry Camera</span>
+                      <span>{phoneCamError ? 'Retry Camera' : 'Allow Camera'}</span>
                     </button>
-                  )}
+                    {phoneCamError && isRunningInIframe() && typeof window !== 'undefined' && (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1 rounded-xl bg-sky-400 hover:bg-sky-300 text-black text-xs font-mono font-bold"
+                      >
+                        Open in New Tab
+                      </a>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -962,15 +1022,33 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
 
               <div className="absolute top-2 left-2 right-2 flex items-center justify-between pointer-events-none">
                 <span className="px-2 py-0.5 rounded-full bg-black/75 border border-white/15 text-[10px] font-mono text-white">
-                  IPHONE LIVE PATH
+                  LIVE DEVICE CAM
                 </span>
-                <button
-                  onClick={() => setPhoneCamFacing((f) => (f === 'environment' ? 'user' : 'environment'))}
-                  className="pointer-events-auto px-2 py-0.5 rounded-full bg-black/80 border border-white/15 text-[10px] font-mono text-white flex items-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>Flip</span>
-                </button>
+                <div className="flex items-center gap-1.5 pointer-events-auto">
+                  {hasMultiCam && (
+                    <button
+                      onClick={() => {
+                        void cycleCameraDevice(phoneStreamRef.current).then(() => {
+                          setPhoneCamRetryNonce((n) => n + 1);
+                        });
+                      }}
+                      className="px-2 py-0.5 rounded-full bg-black/80 border border-white/15 text-[10px] font-mono text-sky-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Camera className="w-3 h-3" />
+                      <span>Cam</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={() => {
+                      setPreferredCameraDeviceId(null);
+                      setPhoneCamFacing((f) => (f === 'environment' ? 'user' : 'environment'));
+                    }}
+                    className="px-2 py-0.5 rounded-full bg-black/80 border border-white/15 text-[10px] font-mono text-white flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Flip</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1074,32 +1152,66 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
                 className={`w-full h-full object-cover ${phoneCamFacing === 'user' ? 'scale-x-[-1]' : ''}`}
               />
               {!phoneCamReady && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-black/80 gap-2">
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-black/80 gap-2 z-10">
                   <Camera className="w-8 h-8 text-neutral-600 mx-auto" />
-                  <p className="text-xs font-mono text-neutral-300 max-w-xs">{phoneCamError || 'Starting iPhone Camera Stream…'}</p>
-                  {phoneCamError && (
+                  <p className="text-xs font-mono text-neutral-300 max-w-xs">{phoneCamError || 'Starting Camera Stream…'}</p>
+                  <div className="flex items-center gap-2 flex-wrap justify-center">
                     <button
-                      onClick={() => setPhoneCamRetryNonce((n) => n + 1)}
+                      data-camera-trigger="true"
+                      onClick={() => {
+                        stopPhoneCam();
+                        prewarmCameraFromClick(phoneCamFacing, true);
+                        setPhoneCamError(null);
+                        setPhoneCamRetryNonce((n) => n + 1);
+                      }}
                       className="px-3 py-1 rounded-xl bg-white hover:bg-neutral-200 text-black text-xs font-mono font-bold cursor-pointer flex items-center gap-1"
                     >
                       <RefreshCw className="w-3 h-3" />
-                      <span>Retry Camera</span>
+                      <span>{phoneCamError ? 'Retry Camera' : 'Allow Camera'}</span>
                     </button>
-                  )}
+                    {phoneCamError && isRunningInIframe() && typeof window !== 'undefined' && (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1 rounded-xl bg-sky-400 hover:bg-sky-300 text-black text-xs font-mono font-bold"
+                      >
+                        Open in New Tab
+                      </a>
+                    )}
+                  </div>
                 </div>
               )}
               <div className="absolute top-2 left-2 right-2 flex items-center justify-between">
                 <div className="px-2.5 py-1 rounded-full bg-black/75 border border-white/15 text-[10px] font-mono text-emerald-300 flex items-center gap-1.5">
                   <Radio className="w-3 h-3 animate-pulse" />
-                  <span>{phoneCamReady ? 'IPHONE CAM LIVE' : 'STARTING…'}</span>
+                  <span>{phoneCamReady ? 'LIVE CAM ON' : 'STARTING…'}</span>
                 </div>
-                <button
-                  onClick={() => setPhoneCamFacing((f) => (f === 'environment' ? 'user' : 'environment'))}
-                  className="px-2.5 py-1 rounded-full bg-black/80 border border-white/15 text-[10px] font-mono text-white flex items-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  <span>{phoneCamFacing === 'environment' ? 'Rear' : 'Front'}</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {hasMultiCam && (
+                    <button
+                      onClick={() => {
+                        void cycleCameraDevice(phoneStreamRef.current).then(() => {
+                          setPhoneCamRetryNonce((n) => n + 1);
+                        });
+                      }}
+                      className="px-2 py-1 rounded-full bg-black/80 border border-white/15 text-[10px] font-mono text-sky-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Camera className="w-3 h-3" />
+                      <span>Cam</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={() => {
+                      setPreferredCameraDeviceId(null);
+                      setPhoneCamFacing((f) => (f === 'environment' ? 'user' : 'environment'));
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-black/80 border border-white/15 text-[10px] font-mono text-white flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>{phoneCamFacing === 'environment' ? 'Rear' : 'Front'}</span>
+                  </button>
+                </div>
               </div>
             </div>
 

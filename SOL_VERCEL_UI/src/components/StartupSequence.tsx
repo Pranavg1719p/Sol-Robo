@@ -1,8 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { SolStatusVisual } from './SolStatusVisual';
 import { EyeMood } from '../types';
 import { voiceController, speechRecognizer } from '../utils/speech';
-import { acquireCameraStream, releaseCameraStream, attachStreamToVideo } from '../utils/cameraManager';
 
 interface StartupSequenceProps {
   onComplete: () => void;
@@ -20,28 +19,11 @@ export const StartupSequence: React.FC<StartupSequenceProps> = ({ onComplete }) 
   const [progress, setProgress] = useState<number>(0);
   const [_blackTimerLeft, setBlackTimerLeft] = useState<number>(5);
   const [eyeMood, setEyeMood] = useState<EyeMood>('sleepy');
-  const silentBootAttemptedRef = useRef<boolean>(false);
 
-  // Pre-fetch single mature male voice & allow hands-free voice "Skip" during boot
+  // Pre-fetch single mature male voice during boot (do not trigger mic permission before user interaction)
   useEffect(() => {
     voiceController.prefetch();
-    if (!speechRecognizer.isSupported()) return;
-
-    speechRecognizer.setWakeWordActive(false);
-    speechRecognizer.setCallbacks((transcript) => {
-      const lower = transcript.toLowerCase();
-      if (lower.includes('skip') || lower.includes('chalu karo') || lower === 'start') {
-        voiceController.unlock();
-        speechRecognizer.stop();
-        onComplete();
-      }
-    });
-    speechRecognizer.start(true);
-
-    return () => {
-      speechRecognizer.stop();
-    };
-  }, [onComplete]);
+  }, []);
 
   // Skip intro helper
   const handleSkip = () => {
@@ -68,91 +50,6 @@ export const StartupSequence: React.FC<StartupSequenceProps> = ({ onComplete }) 
     return;
   }, [stage]);
 
-  // Silent background face identification against /faces/<PersonName>/ as soon as SOL's eyes open (NO UI elements shown!)
-  useEffect(() => {
-    if (stage < 1 || silentBootAttemptedRef.current) return;
-    silentBootAttemptedRef.current = true;
-
-    let cancelled = false;
-    let tempStream: MediaStream | null = null;
-    let videoEl: HTMLVideoElement | null = null;
-
-    const cleanupCam = () => {
-      if (tempStream) {
-        releaseCameraStream(tempStream);
-        tempStream = null;
-      }
-      if (videoEl) {
-        videoEl.srcObject = null;
-        videoEl = null;
-      }
-    };
-
-    const runSilentScan = async () => {
-      try {
-        tempStream = await acquireCameraStream({ facingMode: 'user', width: 320, height: 240 });
-        if (cancelled) {
-          cleanupCam();
-          return;
-        }
-
-        videoEl = document.createElement('video');
-        attachStreamToVideo(videoEl, tempStream);
-
-        // Give iOS camera auto-exposure ~650ms once eyes open
-        await new Promise((r) => setTimeout(r, 650));
-        if (cancelled || !videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0) {
-          cleanupCam();
-          return;
-        }
-
-        const canvas = document.createElement('canvas');
-        canvas.width = 320;
-        canvas.height = 240;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          cleanupCam();
-          return;
-        }
-
-        // Up to 2 fast silent checks against laptop /faces/<PersonName>/ folders
-        for (let attempt = 0; attempt < 2; attempt++) {
-          if (cancelled || !videoEl) break;
-          ctx.drawImage(videoEl, 0, 0, 320, 240);
-          const imageBase64 = canvas.toDataURL('image/jpeg', 0.72);
-
-          const resp = await fetch('/api/sentinel/silent-identify', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ imageBase64 }),
-          });
-          const data = await resp.json();
-
-          if (data?.recognized) {
-            const matched = data.matchedName || data.ownerName || 'Pranav';
-            voiceController.unlock();
-            voiceController.speak(`Hello ${matched}, kaise ho?`);
-            break;
-          }
-
-          if (attempt === 0 && !cancelled) {
-            await new Promise((r) => setTimeout(r, 650));
-          }
-        }
-      } catch {
-        // Silent fallback if camera unavailable during boot
-      } finally {
-        cleanupCam();
-      }
-    };
-
-    void runSilentScan();
-
-    return () => {
-      cancelled = true;
-      cleanupCam();
-    };
-  }, [stage]);
 
   // Stage 1: Awakening (eyes open, "Awakening...")
   useEffect(() => {

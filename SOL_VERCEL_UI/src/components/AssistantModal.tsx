@@ -5,6 +5,7 @@ import { EyeMood, SolAction, TaskItem, UpcomingTask } from '../types';
 import { voiceController, speechRecognizer, smartAudioRecorder, getMuteState, setSectionMuted, subscribeMutes } from '../utils/speech';
 import { parseQuickVoiceCommand } from '../utils/commandParser';
 import { streamSolChat } from '../utils/streamChat';
+import { prewarmCameraFromClick } from '../utils/cameraManager';
 
 interface AssistantModalProps {
   isOpen: boolean;
@@ -622,7 +623,11 @@ export const AssistantModal: React.FC<AssistantModalProps> = ({
 
               <button
                 type="button"
-                onClick={onOpenCamera}
+                data-camera-trigger="true"
+                onClick={() => {
+                  prewarmCameraFromClick('environment', true);
+                  onOpenCamera();
+                }}
                 className="p-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-neutral-300 border border-neutral-700 transition-all active:scale-95 cursor-pointer"
                 title="Camera Vision"
               >

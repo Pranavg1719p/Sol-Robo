@@ -12,6 +12,7 @@ import { LaptopServerConsole } from './components/LaptopServerConsole';
 import { GameModeModal } from './components/GameModeModal';
 import { FunModeModal } from './components/FunModeModal';
 import { MeditationModeModal } from './components/MeditationModeModal';
+import { ChillModeModal } from './components/ChillModeModal';
 import { AndroidControllerView } from './components/AndroidControllerView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { BackendConnectModal } from './components/BackendConnectModal';
@@ -177,6 +178,7 @@ export default function App() {
   const [isMeditationOpen, setIsMeditationOpen] = useState<boolean>(false);
   const [meditationEnv, setMeditationEnv] = useState<MeditationEnv>('forest');
   const [meditationActive, setMeditationActive] = useState<boolean>(false);
+  const [isChillModeOpen, setIsChillModeOpen] = useState<boolean>(false);
   const [isStudyModeActive, setIsStudyModeActive] = useState<boolean>(false);
   const [isStudyIntruderAlert, setIsStudyIntruderAlert] = useState<boolean>(false);
   const [studyAlarmEnabled, setStudyAlarmEnabled] = useState<boolean>(true);
@@ -229,6 +231,7 @@ export default function App() {
     setIsFunMenuOpen(false);
     setIsMeditationOpen(false);
     setMeditationActive(false);
+    setIsChillModeOpen(false);
     setIsStudyModeActive(false);
     setIsStudyIntruderAlert(false);
     setIsNormalModeActive(false);
@@ -366,6 +369,7 @@ export default function App() {
           setIsNormalModeActive(false);
           setIsMeditationOpen(false);
           setMeditationActive(false);
+          setIsChillModeOpen(false);
           setIsFunMenuOpen(false);
           setIsGameMenuOpen(false);
           setDancePlaying(false);
@@ -377,6 +381,7 @@ export default function App() {
           setIsStudyModeActive(false);
           setIsMeditationOpen(false);
           setMeditationActive(false);
+          setIsChillModeOpen(false);
           setIsFunMenuOpen(false);
           setIsGameMenuOpen(false);
           setIsNormalModeActive(true);
@@ -387,15 +392,29 @@ export default function App() {
           setIsNormalModeActive(false);
           setIsMeditationOpen(false);
           setMeditationActive(false);
+          setIsChillModeOpen(false);
           setIsFunMenuOpen(false);
           setIsGameMenuOpen(false);
           setIsStudyModeActive(true);
+        } else if (mode === 'chill') {
+          alertAudioEngine.stop();
+          meditationAudio.stop();
+          danceAudio.stop();
+          stopMotorsNow();
+          setIsNormalModeActive(false);
+          setIsStudyModeActive(false);
+          setIsMeditationOpen(false);
+          setMeditationActive(false);
+          setIsFunMenuOpen(false);
+          setIsGameMenuOpen(false);
+          setIsChillModeOpen(true);
         } else if (mode === 'meditation') {
           alertAudioEngine.stop();
           danceAudio.stop();
           stopMotorsNow();
           setIsNormalModeActive(false);
           setIsStudyModeActive(false);
+          setIsChillModeOpen(false);
           setIsFunMenuOpen(false);
           setIsGameMenuOpen(false);
           setIsMeditationOpen(true);
@@ -405,6 +424,7 @@ export default function App() {
           meditationAudio.stop();
           setIsNormalModeActive(false);
           setIsStudyModeActive(false);
+          setIsChillModeOpen(false);
           setIsMeditationOpen(false);
           setMeditationActive(false);
           setIsGameMenuOpen(false);
@@ -417,6 +437,7 @@ export default function App() {
           danceAudio.stop();
           setIsNormalModeActive(false);
           setIsStudyModeActive(false);
+          setIsChillModeOpen(false);
           setIsMeditationOpen(false);
           setMeditationActive(false);
           setIsFunMenuOpen(false);
@@ -529,6 +550,8 @@ export default function App() {
     ? 'normal'
     : isStudyModeActive
     ? 'study'
+    : isChillModeOpen
+    ? 'chill'
     : isMeditationOpen
     ? 'meditation'
     : isFunMenuOpen
@@ -786,6 +809,18 @@ export default function App() {
           return;
         }
 
+        case 'START_CHILL_MODE': {
+          resetAllActiveModes();
+          setIsChillModeOpen(true);
+          return;
+        }
+
+        case 'STOP_CHILL_MODE': {
+          voiceController.stop();
+          setIsChillModeOpen(false);
+          return;
+        }
+
         case 'OPEN_FUN_MODE': {
           resetAllActiveModes();
           setFunSubMode('menu');
@@ -837,6 +872,7 @@ export default function App() {
           setIsFunMenuOpen(false);
           setIsMeditationOpen(false);
           setMeditationActive(false);
+          setIsChillModeOpen(false);
           setIsAssistantOpen(true);
           return;
         }
@@ -869,16 +905,16 @@ export default function App() {
   const handleActionRef = useRef(handleAction);
   handleActionRef.current = handleAction;
 
-  // Camera Vision Capture for "what is this have a look"
-  const handleCameraCapture = async (base64Image: string) => {
+  // Smart Camera Vision Capture (/faces/ face match + user personal data + AI)
+  const handleCameraCapture = async (base64Image: string, spokenQuestion?: string) => {
     setIsAnalyzingImage(true);
     try {
-      const response = await fetch('/api/chat', {
+      const response = await fetch('/api/vision/inspect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: 'What is this? Have a look and describe it clearly in short warm Hinglish.',
           imageBase64: base64Image,
+          spokenQuestion: spokenQuestion || '',
           model: selectedModel,
         }),
       });
@@ -907,7 +943,7 @@ export default function App() {
   }
 
   const anyModalOpen =
-    isAssistantOpen || isCameraOpen || isGameMenuOpen || isFunMenuOpen || isMeditationOpen;
+    isAssistantOpen || isCameraOpen || isGameMenuOpen || isFunMenuOpen || isMeditationOpen || isChillModeOpen;
 
   return (
     <SolErrorBoundary onReset={resetAllActiveModes}>
@@ -968,6 +1004,14 @@ export default function App() {
             onUpdateReminder={setReminder}
             onUpdateUpcoming={setUpcomingTask}
             onOpenAssistant={() => setIsAssistantOpen(true)}
+            onOpenCamera={() => {
+              resetAllActiveModes();
+              setIsCameraOpen(true);
+            }}
+            onOpenChillMode={() => {
+              resetAllActiveModes();
+              setIsChillModeOpen(true);
+            }}
             onOpenBackendConnect={() => setIsBackendModalOpen(true)}
             backendUrl={backendUrl}
             lastActionMessage={lastActionMessage}
@@ -1052,6 +1096,16 @@ export default function App() {
             voiceController.stop();
             stopMotorsNow();
             setIsGameMenuOpen(false);
+            void pushOledEyeState('idle', 0, 0);
+          }}
+        />
+
+        {/* Chill Mode Modal */}
+        <ChillModeModal
+          isOpen={isChillModeOpen}
+          onClose={() => {
+            voiceController.stop();
+            setIsChillModeOpen(false);
             void pushOledEyeState('idle', 0, 0);
           }}
         />

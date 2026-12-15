@@ -120,9 +120,11 @@ async function sendMotorDrive(
     source?: 'autonomous' | 'dance' | 'idle';
     raghavMode?: boolean;
     raghavPhaseMs?: number;
+    speedScale?: number;
   }
 ) {
   const raghavActive = Boolean(opts?.raghavMode);
+  const src = opts?.source ?? 'autonomous';
   const cmd = {
     dir,
     leftMotor,
@@ -130,7 +132,8 @@ async function sendMotorDrive(
     laser: false,
     pan,
     tilt,
-    source: opts?.source ?? 'autonomous',
+    source: src,
+    speedScale: opts?.speedScale ?? (src === 'dance' ? 0.56 : 0.8),
     raghavMode: raghavActive,
     raghavPhaseMs: opts?.raghavPhaseMs ?? 0,
   };
@@ -153,8 +156,8 @@ async function sendMotorDrive(
   if (webSerialHardware.getIsConnected() && !raghavActive) {
     void webSerialHardware.sendCommand({
       ...cmd,
-      leftMotor: Math.round(cmd.leftMotor * 0.8),
-      rightMotor: Math.round(cmd.rightMotor * 0.8),
+      leftMotor: Math.round(cmd.leftMotor * (cmd.speedScale || 0.8)),
+      rightMotor: Math.round(cmd.rightMotor * (cmd.speedScale || 0.8)),
     });
   }
 }

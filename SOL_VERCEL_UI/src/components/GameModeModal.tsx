@@ -107,25 +107,37 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
   onClose,
 }) => {
   const [subMode, setSubMode] = useState<GameSubMode>(initialSubMode);
-  const [detectPhase, setDetectPhase] = useState<ObjectDetectPhase>('awaiting_object');
+  const [detectPhase, setDetectPhase] = useState<ObjectDetectPhase>('scanning');
   const [targetObjectName, setTargetObjectName] = useState<string>('bottle');
   const [detectedLabel, setDetectedLabel] = useState<string>('');
   const [visionError, setVisionError] = useState<string | null>(null);
-  const [promptLine, setPromptLine] = useState<string>('Batao kya dhoondhna hai? (Any object)');
+  const [promptLine, setPromptLine] = useState<string>('Batao kya dhoondhna hai? (Default: bottle)');
   const [customObjectInput, setCustomObjectInput] = useState<string>('');
   const [isVoiceListening, setIsVoiceListening] = useState(false);
+  const [useAiFallback, setUseAiFallback] = useState(false);
+  const [followingBottle, setFollowingBottle] = useState(false);
+  const [followDistanceM, setFollowDistanceM] = useState<number | null>(null);
+  const [routeLegInfo, setRouteLegInfo] = useState<{
+    index: number;
+    totalLegs: number;
+    label: string;
+    dir: string;
+    targetMeters: number;
+    traveledMeters: number;
+  } | null>(null);
+  const [nearestObsDistM, setNearestObsDistM] = useState<number>(2.5);
 
   const [visionMuted, setVisionMuted] = useState<boolean>(() => {
     const m = getMuteState();
     return Boolean(m.globalMuted || m.sectionMutes.vision);
   });
 
-  // 4-Second ESP32-CAM Long-Route & Obstacle Scan
+  // Route & Obstacle Scan
   const [esp32CamOnline, setEsp32CamOnline] = useState(false);
   const [espRouteScan, setEspRouteScan] = useState<EspRouteScanResult | null>(null);
   const [isScanningEsp32, setIsScanningEsp32] = useState(false);
 
-  // Live iPhone Close-Range Avoidance Status
+  // Live Cam Close-Range Avoidance Status
   const [avoidanceBanner, setAvoidanceBanner] = useState<string>('');
   const [phoneCamFacing, setPhoneCamFacing] = useState<'environment' | 'user'>('environment');
   const [phoneCamReady, setPhoneCamReady] = useState(false);
@@ -182,13 +194,20 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
 
   useEffect(() => {
     setSubMode(initialSubMode);
-    if (initialSubMode === 'object_detection') {
-      setDetectPhase('awaiting_object');
-      setPromptLine('Batao kya dhoondhna hai? (Any object)');
+    if (initialSubMode === 'object_detection' && isOpen) {
+      lockedRef.current = false;
+      victoryPlayedRef.current = false;
+      setTargetObjectName('bottle');
+      setDetectPhase('scanning');
+      setFollowingBottle(false);
+      setFollowDistanceM(null);
+      setTargetBox(null);
+      setPromptLine('Fixed Road Patrol • Local Cam Active');
       setDetectedLabel('');
       setVisionError(null);
       setEspRouteScan(null);
       setAvoidanceBanner('');
+      fetch('/api/game/reset-route', { method: 'POST' }).catch(() => {});
     }
   }, [initialSubMode, isOpen]);
 
@@ -282,6 +301,7 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
           imageBase64,
           strictEsp32: false,
           requestedTarget: targetObjectName,
+          useAiFallback,
         }),
       });
       const data = await res.json();
@@ -290,7 +310,7 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
       if (data.ok && data.scan) {
         const result: EspRouteScanResult = {
           photoSrc: data.photoDataUrl || imageBase64,
-          sceneSummary: data.scan.sceneSummary || 'Phone Cam 4s long route clear',
+          sceneSummary: data.scan.sceneSummary || 'Fixed Road + Local Obstacle Scan Clear',
           longRouteStraight: data.scan.longRouteStraight !== false,
           routeAlert: data.scan.routeAlert || '',
           recommendedTurn: data.scan.recommendedTurn || 'FORWARD',
@@ -299,10 +319,8 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
         };
         setEspRouteScan(result);
 
-        // Speak obstacle route alert calmly only when route blocked or obstacles detected
-        const alertText =
-          result.routeAlert ||
-          (!result.longRouteStraight ? 'Saamne rasta seedha nahi hai, direction badal raha hoon.' : '');
+        // Speak obstacle alert calmly ONLY when <= 1m obstacle blocks fixed road
+        const alertText = result.routeAlert || (!result.longRouteStraight ? 'Obstacle <= 1m, direction badal raha hoon.' : '');
         const now = Date.now();
         if (alertText && !visionMutedRef.current && now - lastSpokenRouteAlertAtRef.current > 8500) {
           lastSpokenRouteAlertAtRef.current = now;
@@ -529,17 +547,18 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
     setVisionError(null);
     lockedRef.current = false;
     victoryPlayedRef.current = false;
+    setFollowingBottle(false);
+    setFollowDistanceM(null);
     setTargetBox(null);
     setAvoidanceBanner('');
     setDetectPhase('scanning');
-    setPromptLine(`Searching: ${cleanedObject}`);
+    setPromptLine(`Fixed Road + Searching: ${cleanedObject}`);
     void pushOledEyeState('study', 0, 0);
+    fetch('/api/game/reset-route', { method: 'POST' }).catch(() => {});
     setTimeout(() => void runPhoneRouteScan(), 250);
   };
 
-  // Dual-Camera Navigation Loop:
-  // 1. ESP32-CAM runs strictly every 4 seconds (long route straightness + all obstacle bounding boxes + alerts)
-  // 2. Live iPhone Camera runs every ~750ms while driving to avoid close-range obstacles + lock target!
+  // Zero-AI Local Laptop Cam Fixed-Road Patrol + 1m Obstacle Trigger + Bottle Follow-to-Reach Loop
   useEffect(() => {
     if (!isOpen || subMode !== 'object_detection' || detectPhase !== 'scanning') {
       clearInterval(patrolTimerRef.current);
@@ -556,7 +575,7 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
       const ctx = c.getContext('2d');
       if (!ctx) return null;
       ctx.drawImage(vid, 0, 0, 480, 360);
-      return c.toDataURL('image/jpeg', 0.76);
+      return c.toDataURL('image/jpeg', 0.72);
     };
 
     const runDetectionTick = async () => {
@@ -574,12 +593,14 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
             useEsp32Cam: false,
             patrolActive: !lockedRef.current,
             targetType: targetObjectName,
+            useAiFallback,
           }),
         });
         const data = await resp.json();
 
-        if (!resp.ok || data?.error) {
-          setVisionError(data?.error || `Vision server returned HTTP ${resp.status}`);
+        // Local CV never blocks on missing .env AI key
+        if (!resp.ok) {
+          setVisionError(data?.error || `Vision server HTTP ${resp.status}`);
         } else {
           setVisionError(null);
         }
@@ -591,21 +612,61 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
           }
         }
 
+        if (data.routeLeg) {
+          setRouteLegInfo(data.routeLeg);
+        }
+        if (typeof data.nearestObstacleDistM === 'number') {
+          setNearestObsDistM(data.nearestObstacleDistM);
+        }
+
         if (data.avoidanceActive) {
           const msg =
             data.obstacleAlert ||
-            `Avoiding obstacle: ${data.avoidanceDir === 'VEER_LEFT' ? 'Turning Left' : data.avoidanceDir === 'REVERSE' ? 'Reversing' : 'Turning Right'}`;
+            `Obstacle <= 1m: ${data.avoidanceDir === 'VEER_LEFT' ? 'Turning Left' : data.avoidanceDir === 'REVERSE' ? 'Reversing' : 'Turning Right'}`;
           setAvoidanceBanner(msg);
         } else {
           setAvoidanceBanner('');
         }
 
-        if (data.found) {
+        // Update preview card smoothly with live local obstacle boxes
+        setEspRouteScan((prev) => ({
+          photoSrc: livePhoneBase64,
+          sceneSummary: data.sceneSummary || prev?.sceneSummary || 'Fixed Road • Local Cam Active',
+          longRouteStraight: data.wayClear !== false,
+          routeAlert: data.obstacleAlert || '',
+          recommendedTurn: data.hardware?.dir && data.hardware.dir !== 'STOP' ? data.hardware.dir : 'FORWARD',
+          obstacles: Array.isArray(data.obstacles) ? data.obstacles : prev?.obstacles || [],
+          updatedAt: Date.now(),
+        }));
+
+        // Bottle / Target seen in frame -> Follow robot all the way till bottle!
+        if (data.following && data.box && !data.reached && !data.found) {
+          setFollowingBottle(true);
+          setFollowDistanceM(typeof data.targetDistanceM === 'number' ? data.targetDistanceM : null);
+          const rawBox = data.box as DetectionBox;
+          const displayBox =
+            phoneCamFacing === 'user'
+              ? {
+                  ...rawBox,
+                  x: Math.max(0, Math.min(0.95, 1 - rawBox.x - rawBox.w)),
+                  cx: Math.max(0, Math.min(1, 1 - rawBox.cx)),
+                }
+              : rawBox;
+          setTargetBox(displayBox);
+        } else if (!data.found && !data.reached) {
+          setFollowingBottle(false);
+          setFollowDistanceM(null);
+          setTargetBox(null);
+        }
+
+        // Reached right in front of the bottle -> STOP + Laser ON + Say "Mill gayaa!"
+        if (data.found || data.reached) {
           lockedRef.current = true;
+          setFollowingBottle(false);
           setDetectPhase('locked');
           const foundName = String(data.detectedLabel || targetObjectName);
           setDetectedLabel(foundName);
-          setPromptLine(`Locked: ${foundName}`);
+          setPromptLine(`Reached: ${foundName} — Mill gayaa!`);
           if (data.box) {
             const rawBox = data.box as DetectionBox;
             const displayBox =
@@ -632,30 +693,28 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
                 // Ignore
               }
               setTimeout(() => {
-                voiceController.speak(`${foundName} mill gaya!`, { section: 'vision' });
-              }, 300);
+                voiceController.speak('Mill gayaa!', { section: 'vision' });
+              }, 260);
             }
           }
         }
       } catch (err) {
-        setVisionError((err as Error)?.message || 'Unable to reach laptop vision backend.');
+        setVisionError((err as Error)?.message || 'Unable to reach laptop backend.');
       } finally {
         inFlightRef.current = false;
       }
     };
 
-    const initTimeout = setTimeout(() => void runDetectionTick(), 350);
-    const initScanTimeout = setTimeout(() => void runPhoneRouteScan(), 650);
-    patrolTimerRef.current = setInterval(() => void runDetectionTick(), 780);
-    espScanTimerRef.current = setInterval(() => void runPhoneRouteScan(), 4000);
+    const initTimeout = setTimeout(() => void runDetectionTick(), 280);
+    // Fast 340ms local CV loop (zero API cost!)
+    patrolTimerRef.current = setInterval(() => void runDetectionTick(), 340);
 
     return () => {
       clearTimeout(initTimeout);
-      clearTimeout(initScanTimeout);
       clearInterval(patrolTimerRef.current);
       clearInterval(espScanTimerRef.current);
     };
-  }, [isOpen, subMode, detectPhase, targetObjectName, phoneCamFacing]);
+  }, [isOpen, subMode, detectPhase, targetObjectName, phoneCamFacing, useAiFallback]);
 
   // Voice navigation inside modal (deferred until camera is active/error-resolved AND mic permission already granted)
   useEffect(() => {
@@ -742,12 +801,15 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
   const handleResumeSearch = async () => {
     lockedRef.current = false;
     victoryPlayedRef.current = false;
+    setFollowingBottle(false);
+    setFollowDistanceM(null);
     setEspRouteScan(null);
     setAvoidanceBanner('');
     setVisionError(null);
     setDetectedLabel('');
     setTargetBox(null);
-    setDetectPhase('awaiting_object');
+    setDetectPhase('scanning');
+    await fetch('/api/game/reset-route', { method: 'POST' }).catch(() => {});
     await stopAllHardware();
   };
 
@@ -819,7 +881,7 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
                 {subMode === 'menu'
                   ? 'Robot Vision & RC Drive'
                   : subMode === 'object_detection'
-                  ? 'Phone Cam 4s Route + Live Avoidance'
+                  ? 'Fixed Road + Local Cam Obstacle & Bottle Follow'
                   : 'Control Me • Live FPV'}
               </h2>
             </div>
@@ -856,7 +918,10 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
               data-camera-trigger="true"
               onClick={() => {
                 prewarmCameraFromClick(phoneCamFacing, true);
-                setDetectPhase('awaiting_object');
+                lockedRef.current = false;
+                victoryPlayedRef.current = false;
+                setTargetObjectName('bottle');
+                setDetectPhase('scanning');
                 changeSubMode('object_detection');
               }}
               className="group h-full max-h-[240px] rounded-2xl bg-black hover:bg-neutral-900 border border-white/10 hover:border-sky-400/60 p-4 sm:p-5 flex flex-col items-center justify-center text-center gap-3 transition-all cursor-pointer active:scale-[0.98]"
@@ -867,11 +932,11 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
               <div className="space-y-1">
                 <div className="text-sm sm:text-base font-bold text-white">1. Object Detection</div>
                 <p className="text-[11px] text-neutral-400 leading-snug">
-                  Phone Cam scans long route every 4s while live avoidance steers motors around obstacles.
+                  Runs Fixed Road (10m fwd, right, left) using local laptop cam. Avoids &lt;=1m obstacles &amp; follows bottle till &quot;Mill gayaa!&quot;.
                 </p>
               </div>
               <span className="px-3.5 py-1.5 rounded-xl bg-white text-black text-[11px] font-bold font-mono">
-                Launch Vision Drive
+                Start Fixed Road &amp; Cam
               </span>
             </button>
 
@@ -958,22 +1023,50 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
               )}
 
               {detectPhase === 'scanning' && (
-                <div className="absolute bottom-2.5 inset-x-3 z-20 px-2.5 py-1.5 rounded-xl bg-black/85 border border-white/15 flex items-center justify-between gap-2 text-[11px] font-mono">
-                  <span className="text-sky-300 truncate">Finding: {targetObjectName.toUpperCase()}</span>
-                  <button
-                    onClick={() => void handleResumeSearch()}
-                    className="px-2 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-[10px] cursor-pointer shrink-0"
-                  >
-                    Change
-                  </button>
+                <div className="absolute bottom-2.5 inset-x-3 z-20 px-2.5 py-1.5 rounded-xl bg-black/85 border border-white/15 flex items-center justify-between gap-2 text-[10px] font-mono">
+                  <span className={`truncate font-bold ${followingBottle ? 'text-emerald-300' : 'text-sky-300'}`}>
+                    {followingBottle
+                      ? `FOLLOWING ${targetObjectName.toUpperCase()} (${followDistanceM ? `${followDistanceM.toFixed(1)}m` : 'CLOSING IN'})`
+                      : routeLegInfo
+                      ? `ROAD ${routeLegInfo.index}/${routeLegInfo.totalLegs}: ${routeLegInfo.label}`
+                      : `FIXED ROAD • FINDING ${targetObjectName.toUpperCase()}`}
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={() => setUseAiFallback((v) => !v)}
+                      className={`px-2 py-0.5 rounded text-[9px] font-bold cursor-pointer border ${
+                        useAiFallback
+                          ? 'bg-sky-500 text-black border-sky-400'
+                          : 'bg-neutral-900 text-neutral-300 border-white/15'
+                      }`}
+                      title="Keep OFF for 100% offline Local CV. Turn ON only if AI help is needed."
+                    >
+                      {useAiFallback ? 'AI Assist: ON' : 'No-AI Local'}
+                    </button>
+                    <button
+                      onClick={() => setDetectPhase('awaiting_object')}
+                      className="px-2 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-[9px] cursor-pointer"
+                    >
+                      Target
+                    </button>
+                  </div>
                 </div>
               )}
 
               {detectPhase === 'awaiting_object' && (
                 <div className="absolute inset-x-3 bottom-3 z-20 p-2.5 rounded-2xl bg-black/88 border border-white/20 backdrop-blur-sm space-y-1.5">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                    <Mic className={`w-3.5 h-3.5 ${isVoiceListening ? 'text-emerald-400 animate-pulse' : 'text-white'}`} />
-                    <span className="truncate">{promptLine}</span>
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-white">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Mic className={`w-3.5 h-3.5 shrink-0 ${isVoiceListening ? 'text-emerald-400 animate-pulse' : 'text-white'}`} />
+                      <span className="truncate">{promptLine}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDetectPhase('scanning')}
+                      className="px-2 py-0.5 rounded bg-neutral-800 text-[10px] text-neutral-200 cursor-pointer shrink-0"
+                    >
+                      Resume {targetObjectName}
+                    </button>
                   </div>
                   <form
                     onSubmit={(e) => {
@@ -993,13 +1086,29 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
                       autoComplete="off"
                       value={customObjectInput}
                       onChange={(e) => setCustomObjectInput(e.target.value)}
-                      placeholder="Type any object (bottle, keys, phone, cup…)"
+                      placeholder="Target object (default: bottle, cup, phone…)"
                       className="flex-1 px-2.5 py-1.5 rounded-xl bg-neutral-900 border border-white/15 text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-white"
                     />
                     <button type="submit" className="px-3 py-1.5 rounded-xl bg-white text-black text-xs font-bold cursor-pointer">
-                      Find
+                      Start
                     </button>
                   </form>
+                </div>
+              )}
+
+              {detectPhase === 'scanning' && followingBottle && targetBox && (
+                <div
+                  className="absolute border-2 border-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.7)] pointer-events-none"
+                  style={{
+                    left: `${targetBox.x * 100}%`,
+                    top: `${targetBox.y * 100}%`,
+                    width: `${targetBox.w * 100}%`,
+                    height: `${targetBox.h * 100}%`,
+                  }}
+                >
+                  <div className="px-1.5 py-0.5 bg-emerald-500 text-black text-[9px] font-mono font-bold inline-flex items-center gap-1">
+                    <span>FOLLOWING {targetObjectName.toUpperCase()} {followDistanceM ? `(${followDistanceM.toFixed(1)}m)` : ''}</span>
+                  </div>
                 </div>
               )}
 
@@ -1015,7 +1124,7 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
                 >
                   <div className="px-1.5 py-0.5 bg-red-600 text-white text-[9px] font-mono font-bold inline-flex items-center gap-1">
                     <Zap className="w-3 h-3" />
-                    <span>LOCKED: {(detectedLabel || targetObjectName).toUpperCase()} • LASER ON</span>
+                    <span>MILL GAYAA! • {(detectedLabel || targetObjectName).toUpperCase()}</span>
                   </div>
                 </div>
               )}
@@ -1114,15 +1223,15 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
                   <span className="text-white font-bold">{hwState.dir}</span>
                 </div>
                 <div className="p-1.5 rounded-lg bg-neutral-950 border border-white/10 text-center">
-                  <span className="text-neutral-500 block">PHONE CAM</span>
-                  <span className={`font-bold ${phoneCamReady || esp32CamOnline ? 'text-emerald-300' : 'text-amber-300'}`}>
-                    {phoneCamReady || esp32CamOnline ? '4s AUTO' : 'INIT'}
+                  <span className="text-neutral-500 block">OBSTACLE</span>
+                  <span className={`font-bold ${nearestObsDistM <= 1.0 ? 'text-amber-300' : 'text-emerald-300'}`}>
+                    {nearestObsDistM.toFixed(1)}m {nearestObsDistM <= 1.0 ? '<=1m' : 'OK'}
                   </span>
                 </div>
                 <div className="p-1.5 rounded-lg bg-neutral-950 border border-white/10 text-center">
-                  <span className="text-neutral-500 block">LASER</span>
-                  <span className={`font-bold ${hwState.laser ? 'text-red-400' : 'text-neutral-400'}`}>
-                    {hwState.laser ? 'ON' : 'OFF'}
+                  <span className="text-neutral-500 block">TARGET</span>
+                  <span className={`font-bold ${detectPhase === 'locked' ? 'text-red-400' : followingBottle ? 'text-emerald-300' : 'text-sky-300'}`}>
+                    {detectPhase === 'locked' ? 'REACHED' : followingBottle ? 'FOLLOW' : 'PATROL'}
                   </span>
                 </div>
               </div>
@@ -1133,7 +1242,7 @@ export const GameModeModal: React.FC<GameModeModalProps> = ({
                   className="py-2 rounded-xl bg-white text-black text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Search Again</span>
+                  <span>Restart Fixed Road Patrol</span>
                 </button>
               )}
             </div>

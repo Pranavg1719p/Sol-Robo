@@ -16,8 +16,8 @@ export const DANCE_TRACKS: DanceTrackInfo[] = [
   {
     id: 'bezubaan_slowed',
     title: 'Bezubaan (Audio Only)',
-    subtitle: 'Slow-Mo Wave • Slowly Backward, Turn & Slowly Forward',
-    badge: 'AUDIO SLOW-MO',
+    subtitle: 'Beat-Synced Smooth Spin, Forward & Backward (Balance Safe)',
+    badge: 'BEAT SLOW-MO',
     audioUrl: '/assets/audio/bezubaan_slowed_reverb.mp3',
     mediaUrl: '/assets/audio/bezubaan_slowed_reverb.mp3',
     mediaType: 'audio',
@@ -25,8 +25,8 @@ export const DANCE_TRACKS: DanceTrackInfo[] = [
   {
     id: 'uploaded_video',
     title: 'Ongzy Bongzy / Kaun Kase',
-    subtitle: 'Normal Slow Groove • Short Fast-Beat Breakdance Jhatke Drop',
-    badge: 'JHATKE DROP',
+    subtitle: 'Beat-Synced Spin, Forward, Backward & Steady Beat Drop',
+    badge: 'BEAT SYNC SPIN',
     audioUrl: '/assets/audio/ongzy_bongzy.mp3',
     mediaUrl: '/assets/aistudio/WhatsApp_Video_2026-11-21_at_3.02.39_PM_45aa8a6c.mp4',
     mediaType: 'video',
@@ -83,168 +83,183 @@ class DanceAudioController {
     }
   }
 
-  private readEnergyBars(t: number, beatPulse: number): number[] {
-    const speed = this.trackId === 'bezubaan_slowed' ? 2.8 : 8.4;
+  private readEnergyBars(t: number, beatDurSec: number): number[] {
+    const phaseInBeat = (t % beatDurSec) / beatDurSec;
+    const hitEnv = Math.exp(-phaseInBeat * 4.2); // Crisp kick/beat envelope
+    const speed = this.trackId === 'bezubaan_slowed' ? 3.2 : 6.4;
     return Array.from({ length: 8 }, (_, idx) => {
       const wave = 0.5 + 0.5 * Math.sin(t * speed + idx * 0.78);
-      const harm = 0.5 + 0.5 * Math.cos(t * (speed * 1.65) - idx * 0.52);
-      return Math.round(16 + (wave * 0.65 + harm * 0.35) * (54 + beatPulse * 30));
+      const centerWeight = 1 - Math.abs(idx - 3.5) / 5.5;
+      const height = 18 + hitEnv * 48 * centerWeight + wave * 28;
+      return Math.round(Math.max(12, Math.min(98, height)));
     });
   }
 
   private computeBezubaanSlowMo(t: number): Omit<DanceTelemetry, 'bars' | 'currentTime' | 'duration'> {
-    // Constant 80% PWM (204) across all active moves: Slowly Backward -> Pause -> Turn -> Pause -> Slowly Forward -> Pause -> Return Turn
-    const cycleT = t % 9.6;
-    const rawPan = Math.round(90 + Math.sin(t * 0.85) * 40);
-    const rawTilt = Math.round(90 + Math.sin(t * 1.15 + 0.5) * 20);
-    const CONST_PWM = 204;
+    // Synced to Bezubaan Slowed ~72 BPM (1 beat = 0.833s), steady balance-safe 143 PWM (~56%) with anti-tip pause cushions
+    const BEAT_SEC = 0.833;
+    const beatFloat = t / BEAT_SEC;
+    const beatIdx = Math.floor(beatFloat);
+    const beatSub = beatFloat - beatIdx;
+    const barSlot = beatIdx % 16;
+
+    const rawPan = Math.round(90 + Math.sin(t * 0.9) * 35);
+    const rawTilt = Math.round(90 + Math.sin(t * 1.2 + 0.5) * 16);
+    const DANCE_PWM = 143;
 
     let dir: HardwareDirection = 'STOP';
     let leftMotor = 0;
     let rightMotor = 0;
-    let moveLabel = 'SLOW-MO FREEZE';
-    let beatStep = 0;
+    let moveLabel = 'BEAT POSE';
 
-    if (cycleT < 1.8) {
-      dir = 'BACKWARD';
-      leftMotor = -CONST_PWM;
-      rightMotor = -CONST_PWM;
-      moveLabel = 'SLOWLY BACKWARD';
-      beatStep = 0;
-    } else if (cycleT < 2.6) {
+    // Mandatory 24% beat tail cushion (STOP) before switching direction so tall chassis never whipsaws/collapses
+    if (beatSub > 0.76) {
       dir = 'STOP';
       leftMotor = 0;
       rightMotor = 0;
-      moveLabel = 'SLOW-MO POSE';
-      beatStep = 1;
-    } else if (cycleT < 4.0) {
-      dir = 'LEFT';
-      leftMotor = -CONST_PWM;
-      rightMotor = CONST_PWM;
-      moveLabel = 'SLOW-MO TURN';
-      beatStep = 2;
-    } else if (cycleT < 4.8) {
-      dir = 'STOP';
-      leftMotor = 0;
-      rightMotor = 0;
-      moveLabel = 'ISOLATION HOLD';
-      beatStep = 3;
-    } else if (cycleT < 6.6) {
-      dir = 'FORWARD';
-      leftMotor = CONST_PWM;
-      rightMotor = CONST_PWM;
-      moveLabel = 'SLOWLY FORWARD';
-      beatStep = 4;
-    } else if (cycleT < 7.4) {
-      dir = 'STOP';
-      leftMotor = 0;
-      rightMotor = 0;
-      moveLabel = 'BREATH FREEZE';
-      beatStep = 5;
-    } else if (cycleT < 8.8) {
-      dir = 'RIGHT';
-      leftMotor = CONST_PWM;
-      rightMotor = -CONST_PWM;
-      moveLabel = 'SLOW TURN BACK';
-      beatStep = 6;
+      moveLabel = 'BALANCE HOLD';
     } else {
-      dir = 'STOP';
-      leftMotor = 0;
-      rightMotor = 0;
-      moveLabel = 'DROP ISOLATION';
-      beatStep = 7;
+      switch (barSlot) {
+        case 0:
+        case 1:
+          dir = 'FORWARD'; leftMotor = DANCE_PWM; rightMotor = DANCE_PWM; moveLabel = 'BEAT GLIDE FWD'; break;
+        case 2:
+          dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'BEAT PAUSE'; break;
+        case 3:
+        case 4:
+          dir = 'BACKWARD'; leftMotor = -DANCE_PWM; rightMotor = -DANCE_PWM; moveLabel = 'BEAT GLIDE BACK'; break;
+        case 5:
+          dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'BREATH HOLD'; break;
+        case 6:
+        case 7:
+          dir = 'LEFT'; leftMotor = -DANCE_PWM; rightMotor = DANCE_PWM; moveLabel = 'SMOOTH SPIN L'; break;
+        case 8:
+          dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'SPIN SETTLE'; break;
+        case 9:
+        case 10:
+          dir = 'FORWARD'; leftMotor = DANCE_PWM; rightMotor = DANCE_PWM; moveLabel = 'STEP IN BEAT'; break;
+        case 11:
+          dir = 'RIGHT'; leftMotor = DANCE_PWM; rightMotor = -DANCE_PWM; moveLabel = 'HALF SPIN R'; break;
+        case 12:
+          dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'POSE HOLD'; break;
+        case 13:
+        case 14:
+          dir = 'BACKWARD'; leftMotor = -DANCE_PWM; rightMotor = -DANCE_PWM; moveLabel = 'STEP BACK BEAT'; break;
+        default:
+          dir = 'RIGHT'; leftMotor = DANCE_PWM; rightMotor = -DANCE_PWM; moveLabel = 'RETURN SPIN R'; break;
+      }
     }
 
     return {
       trackId: 'bezubaan_slowed',
       moveLabel,
-      sectionLabel: 'SLOW-MO • BACKWARD • TURN • FORWARD',
+      sectionLabel: 'BEAT SYNC • SPIN • FWD • BACK (SAFE)',
       dir,
       leftMotor,
       rightMotor,
       pan: rawPan,
       tilt: rawTilt,
-      beatStep,
+      beatStep: beatIdx % 8,
     };
   }
 
   private computeUploadedVideoBeat(t: number): Omit<DanceTelemetry, 'bars' | 'currentTime' | 'duration'> {
+    // Synced to Ongzy Bongzy / Kaun Kase ~124 BPM (1 beat = 0.484s) with safe balance pauses (no violent whipsaw!)
+    const BEAT_SEC = 0.484;
     const loopT = t % 30.8;
-    const CONST_PWM = 204;
+    const beatFloat = t / BEAT_SEC;
+    const beatIdx = Math.floor(beatFloat);
+    const beatSub = beatFloat - beatIdx;
+    const barSlot = beatIdx % 16;
+    const DANCE_PWM = 143;
 
-    // 1 short fast-beat breakdance jhatke timeline ONLY between 11.2s and 17.2s
-    if (loopT >= 11.2 && loopT < 17.2) {
-      const fastStep = Math.floor((loopT - 11.2) / 0.19);
-      const pattern = fastStep % 10;
-      let dir: HardwareDirection = 'STOP';
-      let leftMotor = 0;
-      let rightMotor = 0;
-      let moveLabel = 'BREAK FREEZE';
-
-      switch (pattern) {
-        case 0:
-          dir = 'LEFT'; leftMotor = -CONST_PWM; rightMotor = CONST_PWM; moveLabel = 'JHATKA HIT L'; break;
-        case 2:
-          dir = 'RIGHT'; leftMotor = CONST_PWM; rightMotor = -CONST_PWM; moveLabel = 'JHATKA HIT R'; break;
-        case 4:
-          dir = 'FORWARD'; leftMotor = CONST_PWM; rightMotor = CONST_PWM; moveLabel = 'POP JERK FWD'; break;
-        case 6:
-          dir = 'RIGHT'; leftMotor = CONST_PWM; rightMotor = -CONST_PWM; moveLabel = 'SNAP HIT R'; break;
-        case 8:
-          dir = 'LEFT'; leftMotor = -CONST_PWM; rightMotor = CONST_PWM; moveLabel = 'SNAP HIT L'; break;
-        default:
-          dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'BREAKDANCE LOCK'; break;
-      }
-
-      return {
-        trackId: 'uploaded_video',
-        moveLabel,
-        sectionLabel: 'FAST BEAT • BREAKDANCE JHATKE',
-        dir,
-        leftMotor,
-        rightMotor,
-        pan: fastStep % 2 === 0 ? 64 : 116,
-        tilt: fastStep % 2 === 0 ? 74 : 106,
-        beatStep: fastStep % 8,
-      };
-    }
-
-    // Rest of the entire song: normal calm slow dance (NO full turns!)
-    const slowStep = Math.floor(loopT / 1.35);
-    const slowPhase = slowStep % 6;
-    const slowPan = Math.round(90 + Math.sin(loopT * 1.1) * 28);
-    const slowTilt = Math.round(90 + Math.cos(loopT * 0.9) * 16);
+    const pan = Math.round(90 + Math.sin(t * 1.8) * 32);
+    const tilt = Math.round(90 + Math.cos(t * 1.4) * 14);
 
     let dir: HardwareDirection = 'STOP';
     let leftMotor = 0;
     let rightMotor = 0;
-    let moveLabel = 'SLOW GROOVE HOLD';
+    let moveLabel = 'GROOVE HOLD';
 
-    switch (slowPhase) {
-      case 0:
-        dir = 'FORWARD'; leftMotor = CONST_PWM; rightMotor = CONST_PWM; moveLabel = 'SLOW DANCE FWD'; break;
-      case 1:
-        dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'CHILL SWAY'; break;
-      case 2:
-        dir = 'BACKWARD'; leftMotor = -CONST_PWM; rightMotor = -CONST_PWM; moveLabel = 'SLOW DANCE BACK'; break;
-      case 3:
-        dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'GROOVE PAUSE'; break;
-      case 4:
-        dir = 'FORWARD'; leftMotor = CONST_PWM; rightMotor = CONST_PWM; moveLabel = 'SMOOTH STEP FWD'; break;
-      default:
-        dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'CALM STANCE'; break;
+    const inBeatDrop = loopT >= 11.2 && loopT < 17.2;
+
+    if (inBeatDrop) {
+      // Beat Drop: rhythmic Spin Left -> Hold -> Forward -> Hold -> Spin Right -> Hold -> Backward -> Hold (smooth, not too fast)
+      if (beatSub > 0.72) {
+        dir = 'STOP';
+        leftMotor = 0;
+        rightMotor = 0;
+        moveLabel = 'BEAT LOCK';
+      } else {
+        switch (beatIdx % 8) {
+          case 0:
+            dir = 'LEFT'; leftMotor = -DANCE_PWM; rightMotor = DANCE_PWM; moveLabel = 'DROP SPIN LEFT'; break;
+          case 1:
+            dir = 'FORWARD'; leftMotor = DANCE_PWM; rightMotor = DANCE_PWM; moveLabel = 'BEAT STEP FWD'; break;
+          case 2:
+            dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'STANCE HOLD'; break;
+          case 3:
+            dir = 'RIGHT'; leftMotor = DANCE_PWM; rightMotor = -DANCE_PWM; moveLabel = 'DROP SPIN RIGHT'; break;
+          case 4:
+            dir = 'BACKWARD'; leftMotor = -DANCE_PWM; rightMotor = -DANCE_PWM; moveLabel = 'BEAT STEP BACK'; break;
+          case 5:
+            dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'BALANCE CHECK'; break;
+          case 6:
+            dir = 'LEFT'; leftMotor = -DANCE_PWM; rightMotor = DANCE_PWM; moveLabel = 'GROOVE SPIN L'; break;
+          default:
+            dir = 'RIGHT'; leftMotor = DANCE_PWM; rightMotor = -DANCE_PWM; moveLabel = 'GROOVE SPIN R'; break;
+        }
+      }
+    } else {
+      // Verse / Chorus Groove: controlled multi-beat Spin, Forward, Backward with steady balance pause
+      if (beatSub > 0.78) {
+        dir = 'STOP';
+        leftMotor = 0;
+        rightMotor = 0;
+        moveLabel = 'GROOVE CUSHION';
+      } else {
+        switch (barSlot) {
+          case 0:
+          case 1:
+            dir = 'FORWARD'; leftMotor = DANCE_PWM; rightMotor = DANCE_PWM; moveLabel = 'BEAT FORWARD'; break;
+          case 2:
+            dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'BEAT PAUSE'; break;
+          case 3:
+          case 4:
+            dir = 'BACKWARD'; leftMotor = -DANCE_PWM; rightMotor = -DANCE_PWM; moveLabel = 'BEAT BACKWARD'; break;
+          case 5:
+            dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'BALANCE HOLD'; break;
+          case 6:
+          case 7:
+            dir = 'LEFT'; leftMotor = -DANCE_PWM; rightMotor = DANCE_PWM; moveLabel = 'SMOOTH SPIN LEFT'; break;
+          case 8:
+            dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'CENTRE LOCK'; break;
+          case 9:
+          case 10:
+            dir = 'RIGHT'; leftMotor = DANCE_PWM; rightMotor = -DANCE_PWM; moveLabel = 'SMOOTH SPIN RIGHT'; break;
+          case 11:
+            dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'BEAT BREATH'; break;
+          case 12:
+          case 13:
+            dir = 'FORWARD'; leftMotor = DANCE_PWM; rightMotor = DANCE_PWM; moveLabel = 'GLIDE FORWARD'; break;
+          case 14:
+            dir = 'BACKWARD'; leftMotor = -DANCE_PWM; rightMotor = -DANCE_PWM; moveLabel = 'GLIDE BACK'; break;
+          default:
+            dir = 'STOP'; leftMotor = 0; rightMotor = 0; moveLabel = 'COOL POSE'; break;
+        }
+      }
     }
 
     return {
       trackId: 'uploaded_video',
       moveLabel,
-      sectionLabel: loopT < 11.2 ? 'PART 1 • NORMAL SLOW DANCE' : 'PART 3 • NORMAL SLOW DANCE',
+      sectionLabel: inBeatDrop ? 'BEAT DROP • SPIN • FWD • BACK' : 'BEAT GROOVE • SAFE BALANCE',
       dir,
       leftMotor,
       rightMotor,
-      pan: slowPan,
-      tilt: slowTilt,
-      beatStep: slowStep % 8,
+      pan,
+      tilt,
+      beatStep: beatIdx % 8,
     };
   }
 
@@ -353,9 +368,7 @@ class DanceAudioController {
           : `${choreo.dir}:${choreo.leftMotor}:${choreo.rightMotor}:${choreo.pan}:${choreo.tilt}`;
 
       const changed = cmdKey !== this.lastCmdKey;
-      const loopMod = t % 30.8;
-      const inFastJhatka = this.trackId === 'uploaded_video' && loopMod >= 11.2 && loopMod < 17.2;
-      const cmdThrottleOk = nowMs - this.lastCmdSentMs >= (inFastJhatka ? 70 : 105);
+      const cmdThrottleOk = nowMs - this.lastCmdSentMs >= 85;
       const shouldSendCommand = changed && cmdThrottleOk;
 
       if (shouldSendCommand) {
@@ -363,10 +376,10 @@ class DanceAudioController {
         this.lastCmdSentMs = nowMs;
       }
 
-      if (shouldSendCommand || nowMs - this.lastEmitMs >= 70) {
+      if (shouldSendCommand || nowMs - this.lastEmitMs >= 55) {
         this.lastEmitMs = nowMs;
-        const beatPulse = choreo.beatStep % 2 === 0 ? 1 : 0.45;
-        const bars = this.readEnergyBars(t, beatPulse);
+        const beatDur = this.trackId === 'bezubaan_slowed' ? 0.833 : 0.484;
+        const bars = this.readEnergyBars(t, beatDur);
         options.onFrame(
           {
             ...choreo,
